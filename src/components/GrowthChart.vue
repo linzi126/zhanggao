@@ -2,13 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
-import { GridComponent, LegendComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { GridComponent, LegendComponent, MarkPointComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonthsExact, ageText, METRIC_UNITS, metricLabels, unitFactor, unitOf, valueOf, type UnitPrefs } from '../domain'
 import { curve, getStandard, projection, score, type LineMode, type StandardId } from '../standards'
 import type { Child, Measurement, Metric } from '../types'
-import { ageLabel, badge, childColors, crosshairText } from './chartKit'
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
+import { ageLabel, badge, badgeMark, badgeOffsets, childColors, crosshairText } from './chartKit'
+echarts.use([LineChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
 const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean; compareWith?: StandardId; projectionMonths?: number; target?: { low: number; mid: number; high: number }; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', projectionMonths: 12, unitPrefs: () => METRIC_UNITS, lineMode: 'percentile', showProjection: false, zoomable: true })
@@ -116,6 +116,7 @@ function draw() {
   if (boundaries.length && firstReferenceLine) firstReferenceLine.markLine = { silent: true, symbol: 'none', label: { formatter: '标准切换', color: muted, fontSize: 10, position: 'insideEndTop' }, lineStyle: { color: muted, type: 'dotted' }, data: boundaries.map(m => ({ xAxis: m / scale })) }
   const palette = props.dark ? childColors.dark : childColors.light
   const childLegend: { name: string; icon: string }[] = []
+  const marks: { name: string; icon?: string; color: string; at?: [number, number]; series: number }[] = []
   measuredSeries.value.forEach(({ child, records, index }) => {
     const stroke = palette[index % palette.length]
     const icon = badge(child, stroke, draw)
@@ -133,11 +134,13 @@ ${getStandard(props.compareWith!).name.replace('标准', '')} ${fmt(other)}` : f
       const proj = projection(props.standard, child.sex, props.metric, records.map(r => ({ age: ageMonthsExact(child.birthDate, r.date), value: valueOf(r, props.metric)! })), props.projectionMonths)
       if (proj) series.push({ name: `${child.name} 生长预测`, type: 'line', showSymbol: false, silent: true, smooth: true, data: proj.points.map(p => [p.age / scale, Number((p.value * k).toFixed(2))]), lineStyle: { color: props.dark ? '#9a9a9a' : '#8a8a8a', width: 7, opacity: 0.55, cap: 'round' }, tooltip: { show: false }, z: 2 })
     }
-    // 最近一次记录用孩子的徽章（头像或名字首字），其余记录为白边圆点
-    const last = points.at(-1)
-    const data = points.map(p => p === last && icon ? { ...p, symbol: `image://${icon}`, symbolSize: 30 } : p)
+      // 实测点都画成白边圆点；最近一次记录旁挂孩子的徽章（头像或名字首字）+ 名字，挨得近时上下错开
+    marks.push({ name: child.name, icon, color: stroke, at: points.at(-1)?.value as [number, number] | undefined, series: series.length })
+    const data = points
     series.push({ name: child.name, type: 'line', data, smooth: true, color: stroke, symbol: 'circle', symbolSize: 9, lineStyle: { color: stroke, width: 3, shadowBlur: 6, shadowColor: `${stroke}55` }, itemStyle: { color: stroke, borderColor: props.dark ? '#121215' : '#ffffff', borderWidth: 2 }, z: 5 })
   })
+  const offsets = badgeOffsets(marks.map(m => m.at && { x: m.at[0], y: m.at[1] }), Math.max(1.5, (max - min) * 0.05) / scale)
+  marks.forEach((m, i) => { series[m.series].markPoint = badgeMark(m.icon, m.name, m.color, m.at, offsets[i], props.dark) as never })
   // 遗传靶身高：在横轴末端画竖条（范围）和中点
   if (props.target && props.metric === 'height' && max >= 180) {
     const x = (max - 2) / scale, t = props.target, c = props.dark ? '#7bd389' : '#2e7d4f'

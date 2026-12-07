@@ -74,3 +74,30 @@ export function crosshairText(raw: unknown, head: (x: number) => string, unit: s
   if (records.length) lines.push('—— 附近的记录 ——', ...records)
   return lines.join('\n')
 }
+
+/**
+ * 每个孩子最近一次记录的徽章位置：徽章挂在实测点旁边（点本身保留为小圆点，位置精确）。
+ * 横轴上挨得近的几个孩子（如双胞胎同一天测量）分开摆：数值高的放上方，低的放下方，再多则左右。
+ */
+export function badgeOffsets(latest: ({ x: number; y: number } | undefined)[], tol: number): [number, number][] {
+  const out: [number, number][] = latest.map(() => [0, -26])
+  const seen = new Set<number>()
+  latest.forEach((p, i) => {
+    if (!p || seen.has(i)) return
+    const group = latest.map((q, j) => ({ q, j })).filter(({ q, j }) => q && !seen.has(j) && Math.abs(q.x - p.x) <= tol)
+    group.sort((a, b) => b.q!.y - a.q!.y)
+    const slots: [number, number][] = [[0, -26], [0, 26], [-30, 0], [30, 0]]
+    group.forEach(({ j }, k) => { seen.add(j); out[j] = slots[k % slots.length] })
+  })
+  return out
+}
+/** 徽章 + 名字小标签，作为 markPoint 挂在最近一次记录上 */
+export function badgeMark(icon: string | undefined, name: string, color: string, coord: [number, number] | undefined, offset: [number, number], dark: boolean) {
+  if (!coord) return undefined
+  const below = offset[1] > 0
+  return {
+    silent: true, animation: false,
+    data: [{ coord, value: name, symbol: icon ? `image://${icon}` : 'circle', symbolSize: icon ? 28 : 14, symbolOffset: offset, itemStyle: { color, borderColor: dark ? '#121215' : '#fff', borderWidth: 2 },
+      label: { show: true, formatter: name, position: below ? 'bottom' : 'top', distance: 2, color: '#fff', backgroundColor: color, borderRadius: 8, padding: [2, 6], fontSize: 11, fontWeight: 600 } }],
+  }
+}

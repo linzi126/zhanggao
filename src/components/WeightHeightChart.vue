@@ -2,14 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
-import { GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { GridComponent, LegendComponent, MarkPointComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonths, ageMonthsExact, ageText, METRIC_UNITS, unitFactor, unitOf, type UnitPrefs } from '../domain'
 import { getStandard, percentileZ, type LineMode, type StandardId } from '../standards'
 import { cnWfhCurve, cnWfhRange, jpObesityCurve, jpStandardWeight, obesityLines, wfhScore } from '../standards/wfh'
 import type { ChartSeries } from './GrowthChart.vue'
-import { badge, childColors, crosshairText } from './chartKit'
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, CanvasRenderer, SVGRenderer])
+import { badge, badgeMark, badgeOffsets, childColors, crosshairText } from './chartKit'
+echarts.use([LineChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, CanvasRenderer, SVGRenderer])
 
 const props = withDefaults(defineProps<{ series: ChartSeries[]; dark: boolean; standard: StandardId; lineMode?: LineMode; today: string; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', lineMode: 'percentile', unitPrefs: () => METRIC_UNITS })
 const emit = defineEmits<{ select: [id: string] }>()
@@ -80,6 +80,7 @@ function draw() {
   }
   const palette = props.dark ? childColors.dark : childColors.light
   const xs: number[] = [], childLegend: { name: string; icon: string }[] = []
+  const marks: { name: string; icon?: string; color: string; at?: [number, number]; series: number }[] = []
   measuredSeries.value.forEach(({ child, records, index }) => {
     const stroke = palette[index % palette.length]
     const icon = badge(child, stroke, draw)
@@ -90,8 +91,9 @@ function draw() {
       xs.push(r.height * kx)
       return { value: [Number((r.height * kx).toFixed(2)), Number((r.weight * ky).toFixed(2))], recordId: r.id, tip: `${child.name}\n${r.date}\n${ageText(child.birthDate, r.date)}\n${(r.height * kx).toFixed(1)} ${unitOf('height', props.unitPrefs)} · ${(r.weight * ky).toFixed(1)} ${unitOf('weight', props.unitPrefs)}\n${rank}` }
     })
-    const last = points.at(-1)
-    const data = points.map(p => p === last && icon ? { ...p, symbol: `image://${icon}`, symbolSize: 30 } : p)
+    // 实测点都画成白边圆点；最近一次记录旁挂孩子的徽章（头像或名字首字）+ 名字，挨得近时上下错开
+    marks.push({ name: child.name, icon, color: stroke, at: points.at(-1)?.value as [number, number] | undefined, series: series.length })
+    const data = points
     series.push({ name: child.name, type: 'line', data, color: stroke, symbol: 'circle', symbolSize: 9, lineStyle: { color: stroke, width: 3, shadowBlur: 6, shadowColor: `${stroke}55` }, itemStyle: { color: stroke, borderColor: props.dark ? '#121215' : '#ffffff', borderWidth: 2 }, z: 5 })
   })
   // 横轴：围绕实测身高，缺数据时用表格范围
@@ -99,6 +101,8 @@ function draw() {
   const min = xs.length ? Math.floor(Math.min(...xs) - 10 * kx) : ta * kx
   const max = xs.length ? Math.ceil(Math.max(...xs) + 15 * kx) : tb * kx
   const top = 38 + Math.max(1, legendRows(legend, chart.getWidth())) * 20
+  const offsets = badgeOffsets(marks.map(m => m.at && { x: m.at[0], y: m.at[1] }), Math.max(1, (max - min) * 0.05))
+  marks.forEach((m, i) => { series[m.series].markPoint = badgeMark(m.icon, m.name, m.color, m.at, offsets[i], props.dark) as never })
   const titleSuffix = measuredSeries.value.some(series => series.child.id === reference.value?.id) ? ` · ${reference.value.name}` : ''
   chart.setOption({
     animation: false, backgroundColor: 'transparent',
