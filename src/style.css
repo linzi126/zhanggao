@@ -63,3 +63,6 @@ html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{content:"";di
 @media print{html main::before{display:none!important}}
 
 .brand>span{white-space:nowrap;font-size:18px;letter-spacing:0}
+/* 云同步 */
+.sync-chip{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:3px 10px;font-size:11px;color:var(--muted);min-height:0}.sync-chip.failed{color:var(--danger);border-color:var(--danger)}
+.sync-form{display:grid;gap:10px}.sync-panel .button-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}

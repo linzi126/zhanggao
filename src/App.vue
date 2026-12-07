@@ -8,6 +8,7 @@ import { ageMonthsExact, ageText, allMetrics, displayNumber, displayValue, local
 import { importCsv, toCsv } from './csv'
 import { makeAvatar } from './avatar'
 import { reminderICS } from './reminder'
+import { DEFAULT_PATH, lastSynced, loadConfig, rememberDeleted, saveConfig, syncNow, validateConfig } from './sync'
 import { adultHeight, DEFAULT_STANDARD, getStandard, isUsable, score, standards, targetHeight, valueAt, type LineMode, type StandardId } from './standards'
 import type { BackupData, Child, Measurement, MeasurementSource, Metric } from './types'
 const GrowthChart = defineAsyncComponent(() => import('./components/GrowthChart.vue'))
@@ -45,6 +46,28 @@ const standard = computed(() => getStandard(standardId.value))
 const unitPrefs = ref<UnitPrefs>((() => { try { const u = JSON.parse(stored('growup-units', '{}')); return { height: u.height === 'in' ? 'in' : 'cm', weight: u.weight === 'lb' ? 'lb' : 'kg' } } catch { return { ...METRIC_UNITS } } })())
 const fv = (m: Metric, v: number | undefined) => displayValue(m, v, unitPrefs.value), fn = (m: Metric, v: number | undefined) => displayNumber(m, v, unitPrefs.value), uo = (m: Metric) => unitOf(m, unitPrefs.value)
 const busy = ref(false), message = ref(''), error = ref(''), saved = ref(false), highlighted = ref('')
+/** GitHub 云同步：本机数据有变化、打开应用、恢复联网时自动同步 */
+const syncOn = ref(!!loadConfig()), syncing = ref(false), syncError = ref(''), syncAt = ref(lastSynced() ?? '')
+const syncForm = reactive({ owner: loadConfig()?.owner ?? 'linzi126', repo: loadConfig()?.repo ?? 'zhanggao-data', token: '', passphrase: '' })
+const syncLabel = computed(() => syncing.value ? '同步中…' : syncError.value ? '同步失败' : syncAt.value ? `已同步 ${new Date(syncAt.value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : '未同步')
+let syncTimer: ReturnType<typeof setTimeout> | undefined
+async function doSync() {
+  if (!syncOn.value || demo.value || !navigator.onLine) return
+  syncing.value = true
+  try { const r = await syncNow(); syncAt.value = r.at; syncError.value = ''; await refresh() } catch (e) { syncError.value = e instanceof Error ? e.message : '同步失败' } finally { syncing.value = false }
+}
+function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(doSync, 800) }
+async function enableSync() {
+  await run(async () => {
+    const config = validateConfig({ ...syncForm, path: DEFAULT_PATH })
+    saveConfig(config); syncOn.value = true
+    await doSync()
+    if (syncError.value) { saveConfig(null); syncOn.value = false; throw new Error(syncError.value) }
+    syncForm.token = ''; syncForm.passphrase = ''
+    message.value = '云同步已开启。这部手机的记录会自动加密保存到 GitHub；在其他手机填写同样的信息即可共享。'
+  })
+}
+function disableSync() { if (!confirm('断开后这部手机不再自动同步（本机数据和云端数据都会保留）。确定吗？')) return; saveConfig(null); syncOn.value = false; syncAt.value = ''; syncError.value = '' }
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
 const trendChart = ref<{ saveImage: (filename: string) => void }>()
 const trendView = ref<'chart' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
@@ -192,7 +215,7 @@ async function submitMeasurement() {
     await saveMeasurements(batch); await refresh(); saved.value = true
     for (const child of entryChildren.value) { entryKids[child.id].trials = blankTrials(trialCount.value); entryKids[child.id].head = '' }
     conditions.value = false; entry.notes = ''
-    message.value = `已保存 ${batch.length} 个孩子的测量。下一步：导出并验证加密备份。`
+    message.value = syncOn.value ? `已保存 ${batch.length} 个孩子的测量，正在同步到云端。` : `已保存 ${batch.length} 个孩子的测量。下一步：导出并验证加密备份。`
   })
 }
 async function exportBackup() { await run(async () => { if (demo.value) throw new Error('请退出示例后备份真实档案'); if (password.value !== passwordConfirm.value) throw new Error('两次口令不一致'); const data = await exportData(); const encrypted = await encryptBackup(data, password.value); download(encrypted, `growup-${today}-r${data.revision}.growup`); message.value = '已发起下载。请确认文件已保存，再选回该文件进行验证。尚未标记备份完成。' }) }
@@ -201,7 +224,7 @@ async function verifyCurrent() { await run(async () => { if (!pendingBackup.valu
 async function replaceData() { await run(async () => { if (!pendingBackup.value || replaceText.value !== '替换') throw new Error('请输入“替换”确认覆盖本机数据'); await restoreBackup(pendingBackup.value); restoreDialog.value?.close(); pendingBackup.value = undefined; password.value = ''; passwordConfirm.value = ''; await refresh(); message.value = '已原子恢复全部数据；孩子档案和原始测量已核对，评分按当前标准重新计算。' }) }
 async function requestStorage() { await run(async () => { if (!navigator.storage?.persist) { storageState.value = '此浏览器不支持申请，仍须备份'; return } storageState.value = await navigator.storage.persist() ? '已获准持久化存储' : '浏览器未批准，仍可本地使用；请务必备份' }) }
 function reminder() { try { download(reminderICS(reminderDate.value, reminderTime.value), 'growup-monthly.ics', 'text/calendar;charset=utf-8'); message.value = '已导出12次月度日历事件，请导入系统日历并确认提醒。日期29–31日在缺少该日的月份可能跳过，建议选1–28日。' } catch (e) { error.value = String(e) } }
-async function deleteRecord(record: Measurement) { if (demo.value) return; if (!confirm(`确认删除 ${record.date} 的记录？请保留包含原记录的已验证备份。删除后可重新录入更正。`)) return; await run(async () => { await removeMeasurement(record.id); await refresh(); message.value = '记录已删除。请备份当前状态后，再录入更正。' }) }
+async function deleteRecord(record: Measurement) { if (demo.value) return; if (!confirm(`确认删除 ${record.date} 的记录？请保留包含原记录的已验证备份。删除后可重新录入更正。`)) return; await run(async () => { await removeMeasurement(record.id); rememberDeleted(record.id); await refresh(); message.value = '记录已删除。请备份当前状态后，再录入更正。' }) }
 async function showRecord(id: string) {
   const record = records.value.find(r => r.id === id)
   if (!record) return
@@ -252,6 +275,7 @@ function updateConnection() { online.value = navigator.onLine }
 function updateSystemTheme(e: MediaQueryListEvent) { isSystemDark.value = e.matches }
 watch([theme, dark], () => { document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'; store('growup-theme', theme.value) }, { immediate: true })
 watch(standardId, value => store('growup-standard', value))
+watch([revision, verified], ([r, v]) => { if (syncOn.value && r !== v) scheduleSync() })
 watch(unitPrefs, value => store('growup-units', JSON.stringify(value)), { deep: true })
 watch(hasDraftReadings, hasReadings => {
   draftUnits.value = hasReadings ? { ...unitPrefs.value } : undefined
@@ -263,7 +287,8 @@ watch(latest, last => { if (!entry.device && last && last.source === 'home') { e
 let unsubscribe: (() => void) | undefined
 const updateSW = registerSW({ onOfflineReady() { offlineReady.value = true }, onNeedRefresh() { updateAvailable.value = true }, onRegisterError() { message.value = '离线缓存未就绪，请联网重新打开。记录仍保存在本机。' } })
 onMounted(async () => {
-  readHash(); window.addEventListener('afterprint', finishPrint); window.addEventListener('hashchange', readHash); window.addEventListener('online', updateConnection); window.addEventListener('offline', updateConnection); systemDark.addEventListener('change', updateSystemTheme)
+  scheduleSync()
+  readHash(); window.addEventListener('afterprint', finishPrint); window.addEventListener('hashchange', readHash); window.addEventListener('online', updateConnection); window.addEventListener('online', scheduleSync); window.addEventListener('offline', updateConnection); systemDark.addEventListener('change', updateSystemTheme)
   try { await refresh(); const subscription = liveQuery(() => state()).subscribe({ next(s) { if (!demo.value) { children.value = s.children; records.value = s.measurements; revision.value = s.revision; verified.value = s.verified } }, error() { databaseError.value = '本机数据库无法访问，请关闭隐私模式或检查浏览器存储设置。' } }); unsubscribe = () => subscription.unsubscribe() } catch { ready.value = true; databaseError.value = '本机数据库无法访问。请使用正常浏览模式，并允许网站存储；目前无法保存记录。' }
   try { if (navigator.storage?.persisted) storageState.value = await navigator.storage.persisted() ? '已获准持久化存储' : '尚未获准，建议申请' } catch { storageState.value = '无法查询持久化状态，请保留独立备份' }
   if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(() => { offlineReady.value = true }).catch(() => {})
@@ -283,7 +308,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
     </aside>
 
     <div class="main-shell">
-      <header class="topbar no-print"><div class="breadcrumb">我们的家庭 <span>/</span> {{ pageTitle }}</div><div class="top-actions"><span class="standard-chip" :title="standard.summary">{{ standard.name }}</span><span class="connection"><i :class="['status-dot', { muted: !online }]"></i>{{ !online ? '当前离线' : offlineReady ? '已可离线' : '离线准备中' }}</span><button class="icon-button" aria-label="切换深色模式" @click="theme = dark ? 'light' : 'dark'">{{ dark ? '☀' : '☾' }}</button><span class="family-avatar" aria-label="家庭本地模式">家</span></div></header>
+      <header class="topbar no-print"><div class="breadcrumb">我们的家庭 <span>/</span> {{ pageTitle }}</div><div class="top-actions"><span class="standard-chip" :title="standard.summary">{{ standard.name }}</span><span class="connection"><i :class="['status-dot', { muted: !online }]"></i>{{ !online ? '当前离线' : offlineReady ? '已可离线' : '离线准备中' }}</span><button v-if="syncOn" :class="['sync-chip', { failed: syncError }]" :title="syncError || '点此立即同步'" @click="doSync">☁ {{ syncLabel }}</button><button class="icon-button" aria-label="切换深色模式" @click="theme = dark ? 'light' : 'dark'">{{ dark ? '☀' : '☾' }}</button><span class="family-avatar" aria-label="家庭本地模式">家</span></div></header>
       <main>
         <div v-if="demo" class="banner demo-banner no-print"><span>正在查看虚构示例 · 不会写入你的档案</span><button @click="exitDemo">退出示例 →</button></div>
         <div v-if="databaseError" class="banner error-banner" role="alert">{{ databaseError }}</div>
@@ -405,7 +430,12 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
             <p class="form-hint">切换标准不会改动任何记录：只保存原始测量，百分位和Z值按所选标准实时计算。“核实中”的标准在原文数值录入并逐项核对前不参与评分。</p>
           </section>
           <div class="settings-grid"><section class="panel"><div class="section-heading"><h2>加密备份与恢复</h2><span :class="['pill', { 'warning-pill': needsBackup && !demo }]">{{ needsBackup && !demo ? '有新数据待备份' : '已验证 / 尚无数据' }}</span></div><p class="muted-text">设置至少12个字符的口令。文件使用 AES-256-GCM 加密，口令不会保存，也无法找回。</p><fieldset :disabled="busy || demo || !!databaseError"><label>备份口令<input v-model="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少12个字符，建议使用长口令"></label><label>再次输入口令（导出时必填）<input v-model="passwordConfirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="确认你的备份口令"></label><button class="button primary-button full-width" :disabled="!children.length" @click="exportBackup">1. 导出加密备份</button><p class="form-hint">确认文件已下载后，把刚导出的文件选回来验证。仅点击下载不会解除备份提醒。</p><input ref="fileInput" class="sr-only" type="file" aria-label="选择加密备份文件" @change="readBackup"><button class="button secondary-button full-width" @click="fileInput?.click()">2. 选择文件，验证或恢复</button></fieldset><p class="form-hint">恢复会替换本机全部档案和记录；有现有数据时，须先验证现有数据的备份。可导入旧版（v0.1）备份。建议加密文件在另一设备保留一份。</p><div class="security-note">备份文件加密（含头像）；IndexedDB中的本机记录未额外加密。请使用自己的设备和浏览器账号。</div></section>
-          <div class="settings-stack"><section class="panel"><h2>设备存储</h2><div class="storage-summary"><span>{{ children.length }} 个档案</span><span>{{ records.length }} 条记录</span><span>数据版本 r{{ revision }}</span></div><p class="muted-text">{{ storageState }}</p><button class="button secondary-button" :disabled="busy" @click="requestStorage">申请持久化存储</button><p class="form-hint">清除网站数据、卸载或更换浏览器可能丢失本机记录。持久化授权不能代替备份。</p></section><section class="panel"><h2>外观与单位</h2><label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><div class="form-grid"><label>身高单位<select v-model="unitPrefs.height" aria-label="身高单位"><option value="cm">厘米 cm</option><option value="in">英寸 in</option></select></label><label>体重单位<select v-model="unitPrefs.weight" aria-label="体重单位"><option value="kg">千克 kg</option><option value="lb">磅 lb</option></select></label></div><p class="form-hint">可混用（例如厘米 + 磅）。记录始终按厘米/千克保存，切换单位不改动数据。</p></section><section class="panel"><h2>CSV 导入 / 导出</h2><p class="muted-text">开放的 CSV 格式（UTF-8），可用 Excel 或其他成长记录软件打开。每行一次测量，含三次原始读数。CSV 不加密，请妥善保管。</p><button class="button secondary-button" :disabled="!records.length" @click="exportCsv">导出 CSV ↓</button> <input ref="csvInput" class="sr-only" type="file" accept=".csv,text/csv" aria-label="选择CSV文件" @change="readCsv"><button class="button secondary-button" :disabled="busy || demo" @click="csvInput?.click()">导入 CSV ↑</button><p class="form-hint">表头：child, child_id（可选）, sex, birth_date, date, time, source, device, height_cm（或 height_in）, weight_kg（或 weight_lb）, h1_cm…w3_kg, notes。同昵称档案按 ID 或性别和生日匹配；新档案可自动建立；同一孩子同一天已有记录的行会跳过；任何一行有误则整份不导入。</p></section><section class="panel"><h2>安装</h2><p class="form-hint">使用 HTTPS 打开后，可从浏览器菜单“安装应用”或“添加到主屏幕”。首次联网缓存完成后支持离线。</p></section></div>
+          <div class="settings-stack"><section class="panel"><h2>设备存储</h2><div class="storage-summary"><span>{{ children.length }} 个档案</span><span>{{ records.length }} 条记录</span><span>数据版本 r{{ revision }}</span></div><p class="muted-text">{{ storageState }}</p><button class="button secondary-button" :disabled="busy" @click="requestStorage">申请持久化存储</button><p class="form-hint">清除网站数据、卸载或更换浏览器可能丢失本机记录。持久化授权不能代替备份。</p></section><section class="panel"><h2>外观与单位</h2><label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><div class="form-grid"><label>身高单位<select v-model="unitPrefs.height" aria-label="身高单位"><option value="cm">厘米 cm</option><option value="in">英寸 in</option></select></label><label>体重单位<select v-model="unitPrefs.weight" aria-label="体重单位"><option value="kg">千克 kg</option><option value="lb">磅 lb</option></select></label></div><p class="form-hint">可混用（例如厘米 + 磅）。记录始终按厘米/千克保存，切换单位不改动数据。</p></section><section class="panel sync-panel"><h2>云同步（GitHub 私有仓库）</h2>
+              <p class="muted-text">多部手机共用同一份数据：每次记录后自动加密，保存到你自己的 GitHub 私有仓库。GitHub 上只有密文，没有家庭口令打不开。每部手机设置一次即可。</p>
+              <template v-if="syncOn"><p><strong>{{ syncLabel }}</strong><span v-if="syncAt"> · {{ new Date(syncAt).toLocaleString('zh-CN') }}</span></p><p v-if="syncError" class="danger-text">{{ syncError }}</p><div class="button-row"><button class="button secondary-button" :disabled="syncing || demo" @click="doSync">立即同步</button><button class="text-button danger-text" @click="disableSync">断开这部手机</button></div></template>
+              <form v-else class="sync-form" @submit.prevent="enableSync"><div class="form-grid"><label>GitHub 用户名<input v-model="syncForm.owner" autocomplete="off" autocapitalize="off" required></label><label>私有仓库名<input v-model="syncForm.repo" autocomplete="off" autocapitalize="off" required></label></div><label>访问令牌<input v-model="syncForm.token" type="password" autocomplete="off" placeholder="github_pat_…" required></label><label>家庭口令 <span class="optional">至少12个字符，每部手机填同一个，忘记无法找回</span><input v-model="syncForm.passphrase" type="password" autocomplete="new-password" minlength="12" required></label><button class="button primary-button" :disabled="busy || demo">开启并同步</button></form>
+            </section>
+            <section class="panel"><h2>CSV 导入 / 导出</h2><p class="muted-text">开放的 CSV 格式（UTF-8），可用 Excel 或其他成长记录软件打开。每行一次测量，含三次原始读数。CSV 不加密，请妥善保管。</p><button class="button secondary-button" :disabled="!records.length" @click="exportCsv">导出 CSV ↓</button> <input ref="csvInput" class="sr-only" type="file" accept=".csv,text/csv" aria-label="选择CSV文件" @change="readCsv"><button class="button secondary-button" :disabled="busy || demo" @click="csvInput?.click()">导入 CSV ↑</button><p class="form-hint">表头：child, child_id（可选）, sex, birth_date, date, time, source, device, height_cm（或 height_in）, weight_kg（或 weight_lb）, h1_cm…w3_kg, notes。同昵称档案按 ID 或性别和生日匹配；新档案可自动建立；同一孩子同一天已有记录的行会跳过；任何一行有误则整份不导入。</p></section><section class="panel"><h2>安装</h2><p class="form-hint">使用 HTTPS 打开后，可从浏览器菜单“安装应用”或“添加到主屏幕”。首次联网缓存完成后支持离线。</p></section></div>
           <section class="panel"><div class="section-heading"><h2>每月测量提醒</h2><span class="pill">日历文件</span></div><p class="muted-text">导入系统日历后提醒，不依赖网页后台运行。建议选择每月1–28日。</p><div class="form-grid"><label>首次提醒日期<input v-model="reminderDate" type="date" :min="today"></label><label>本地时间<input v-model="reminderTime" type="time"></label></div><button class="button secondary-button" @click="reminder">导出12个月 ICS 提醒 ↗</button><p class="form-hint">日历事件不包含孩子姓名或测量数据。导入后的提醒权限由日历应用管理。</p></section></div>
         </template>
         <footer class="main-footer"><span>佐佐佑佑长高记 · 每个孩子都有自己的节奏</span><span>家庭记录，非诊断工具</span></footer>

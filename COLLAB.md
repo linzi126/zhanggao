@@ -42,3 +42,9 @@
 - CSV 列：`child, sex, birth_date, date, time, source, device, height_cm|height_in, weight_kg|weight_lb, bmi, head_cm|head_in, h1_cm…w3_kg, notes`。
 - 录入页新增头围输入框，无障碍标签“`{昵称} 头围厘米`”；3岁以上默认收起为“＋ 头围（选填）”按钮。
 - “PDF 报告”按钮现在挂载 `GrowthReport.vue`（打印时 `html.report-mode` 隐藏 `#app`）。e2e 若断言打印内容需相应调整。
+
+## 接口变化（2026-12-07 夜，Claude）
+
+- 新增 `src/sync.ts`（Claude 负责）：GitHub 私有仓库云同步。数据加密后存为 `growup-data.json`；`syncNow()` 拉取、合并、写回，并调用 `applySynced()`（db.ts）。配置存 localStorage `growup-sync`，已删除记录 ID 存 `growup-sync-deleted`。
+- `Child.updatedAt`（可选），`updateChild` 自动写入；合并时取较新的档案。
+- App.vue：设置页新增「云同步」面板；顶栏新增同步状态按钮 `.sync-chip`；`revision` 与 `verified` 不一致时自动同步。同步成功即视为已验证备份。

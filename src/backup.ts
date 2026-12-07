@@ -57,8 +57,9 @@ export function validateBackup(value: unknown): BackupData {
     if (!id || !name.trim() || childIds.has(id) || !['boy', 'girl'].includes(String(c.sex)) || !Number.isFinite(Date.parse(createdAt)) || birthDate > localDate() || birthDate > latestExportDay) return fail()
     let avatar: string | undefined, fatherHeight: number | undefined, motherHeight: number | undefined
     try { avatar = validateAvatar(c.avatar); fatherHeight = validateParentHeight(c.fatherHeight); motherHeight = validateParentHeight(c.motherHeight) } catch { return fail() }
+    const updatedAt = typeof c.updatedAt === 'string' && Number.isFinite(Date.parse(c.updatedAt)) ? c.updatedAt.slice(0, 40) : undefined
     childIds.add(id)
-    return { id, name, birthDate, sex: c.sex as Child['sex'], createdAt, ...(avatar ? { avatar } : {}), ...(fatherHeight ? { fatherHeight } : {}), ...(motherHeight ? { motherHeight } : {}) }
+    return { id, name, birthDate, sex: c.sex as Child['sex'], createdAt, ...(updatedAt ? { updatedAt } : {}), ...(avatar ? { avatar } : {}), ...(fatherHeight ? { fatherHeight } : {}), ...(motherHeight ? { motherHeight } : {}) }
   })
   const measurements: Measurement[] = data.measurements.map(item => {
     const m = object(item), child = children.find(c => c.id === m.childId)

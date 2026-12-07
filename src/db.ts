@@ -38,7 +38,7 @@ export async function updateChild(child: Child, database = db) {
     if (!await database.children.get(child.id)) throw new Error('孩子档案不存在')
     const records = await database.measurements.where('childId').equals(child.id).toArray()
     for (const r of records) makeMeasurement(child, r)
-    await database.children.put(child); await bump(database)
+    await database.children.put({ ...child, updatedAt: new Date().toISOString() }); await bump(database)
   })
 }
 /**
@@ -97,6 +97,18 @@ export async function restoreBackup(data: BackupData, database = db) {
     await database.children.bulkAdd(checked.children); await database.measurements.bulkAdd(checked.measurements)
     const revision = Math.max(s.revision, checked.revision) + 1
     await database.settings.put({ key: 'revision', value: revision }); await database.settings.put({ key: 'verifiedRevision', value: revision }); await database.settings.put({ key: 'verifiedAt', value: new Date().toISOString() })
+  })
+}
+/**
+ * 写入云同步合并后的完整数据（本机记录已包含在合并结果中）。
+ * 云端已保存同一份加密数据，因此同时把它记为“已验证备份”。
+ */
+export async function applySynced(data: BackupData, database = db) {
+  const checked = validateBackup(data)
+  await database.transaction('rw', database.children, database.measurements, database.settings, async () => {
+    await database.children.clear(); await database.measurements.clear()
+    await database.children.bulkAdd(checked.children); await database.measurements.bulkAdd(checked.measurements)
+    await database.settings.put({ key: 'revision', value: checked.revision }); await database.settings.put({ key: 'verifiedRevision', value: checked.revision }); await database.settings.put({ key: 'verifiedAt', value: new Date().toISOString() })
   })
 }
 export async function removeMeasurement(id: string, database = db) {
