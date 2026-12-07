@@ -121,3 +121,21 @@ async function run(config: SyncConfig, database: Database): Promise<SyncResult> 
   }
   throw new Error('同步冲突重试过多，请稍后再试')
 }
+
+/**
+ * 一次性设置链接：把同步设置放在网址 # 之后（浏览器不会把 # 之后的内容发给任何服务器）。
+ * 家人点开即自动设置好同步；链接等同钥匙，只发给家人。
+ */
+const JOIN = '#join='
+function b64url(text: string) { let bin = ''; for (const b of new TextEncoder().encode(text)) bin += String.fromCharCode(b); return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') }
+function unb64url(s: string) { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); return new TextDecoder().decode(Uint8Array.from(b, c => c.charCodeAt(0))) }
+export function makeJoinLink(c: SyncConfig, appUrl: string): string {
+  return `${appUrl.split('#')[0]}${JOIN}${b64url(JSON.stringify({ o: c.owner, r: c.repo, f: c.path, t: c.token, p: c.passphrase }))}`
+}
+/** 解析设置链接；不是设置链接返回 null，内容无效则抛错 */
+export function parseJoinHash(hash: string): SyncConfig | null {
+  if (!hash.startsWith(JOIN)) return null
+  let v: { o: string; r: string; f?: string; t: string; p: string }
+  try { v = JSON.parse(unb64url(hash.slice(JOIN.length))) } catch { throw new Error('设置链接不完整，请让家人重新复制发送') }
+  return validateConfig({ owner: String(v.o ?? ''), repo: String(v.r ?? ''), path: String(v.f ?? DEFAULT_PATH), token: String(v.t ?? ''), passphrase: String(v.p ?? '') })
+}

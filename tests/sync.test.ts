@@ -113,3 +113,15 @@ describe('云同步：两部手机', () => {
     expect((await exportData(pa)).measurements.map(m => m.date)).toEqual(['2026-08-15', '2026-09-15'])
   })
 })
+
+describe('一次性设置链接', () => {
+  it('生成的链接能还原同一份设置；设置在 # 之后；损坏的链接给出提示', async () => {
+    const { makeJoinLink, parseJoinHash } = await import('../src/sync')
+    const link = makeJoinLink({ ...config, passphrase: '全家口令 with spaces & 符号' }, 'https://example.test/app/#settings')
+    expect(link.startsWith('https://example.test/app/#join=')).toBe(true)
+    expect(link).not.toContain(config.token) // 不以明文出现
+    expect(parseJoinHash(link.slice(link.indexOf('#')))).toEqual({ ...config, passphrase: '全家口令 with spaces & 符号' })
+    expect(parseJoinHash('#home')).toBeNull()
+    expect(() => parseJoinHash('#join=@@@')).toThrow('设置链接')
+  })
+})
