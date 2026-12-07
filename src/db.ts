@@ -111,10 +111,20 @@ export async function applySynced(data: BackupData, database = db) {
     await database.settings.put({ key: 'revision', value: checked.revision }); await database.settings.put({ key: 'verifiedRevision', value: checked.revision }); await database.settings.put({ key: 'verifiedAt', value: new Date().toISOString() })
   })
 }
+/**
+ * 修改一条测量：删除旧记录，写入按新数值重新生成的记录（新 ID）。
+ * 用新 ID 是为了多设备同步：旧 ID 记为已删除，其他手机不会把旧版本合并回来。
+ */
+export async function replaceMeasurement(oldId: string, record: Measurement, database = db) {
+  await database.transaction('rw', database.children, database.measurements, database.settings, async () => {
+    if (!await database.measurements.get(oldId)) throw new Error('记录不存在')
+    const clash = await database.measurements.where('dayKey').equals(record.dayKey).first()
+    if (clash && clash.id !== oldId) throw new Error(`${record.date} 已有另一条记录，请换一个日期`)
+    await database.measurements.delete(oldId); await database.measurements.add(record); await bump(database)
+  })
+}
 export async function removeMeasurement(id: string, database = db) {
   await database.transaction('rw', database.children, database.measurements, database.settings, async () => {
-    const s = await state(database)
-    if (s.verified !== s.revision) throw new Error('更正前请先导出并验证最新备份')
     if (!await database.measurements.get(id)) throw new Error('记录不存在')
     await database.measurements.delete(id); await bump(database)
   })

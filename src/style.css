@@ -67,3 +67,4 @@ html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{content:"";di
 .sync-chip{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:3px 10px;font-size:11px;color:var(--muted);min-height:0}.sync-chip.failed{color:var(--danger);border-color:var(--danger)}
 .sync-form{display:grid;gap:10px}.sync-panel .button-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .sync-chip{white-space:nowrap}@media(max-width:760px){.sync-chip .sync-text{display:none}.sync-chip{padding:3px 8px;font-size:13px}}
+.edit-delete{display:block;margin:12px auto 0}

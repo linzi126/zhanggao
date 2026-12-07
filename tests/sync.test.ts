@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { addChild, createDatabase, exportData, removeMeasurement, saveMeasurements, state, updateChild } from '../src/db'
+import { addChild, createDatabase, exportData, removeMeasurement, replaceMeasurement, saveMeasurements, state, updateChild } from '../src/db'
 import { makeMeasurement } from '../src/domain'
 import { mergeData, rememberDeleted, syncNow, validateConfig, type SyncConfig } from '../src/sync'
 import type { BackupData, Child } from '../src/types'
@@ -123,5 +123,22 @@ describe('一次性设置链接', () => {
     expect(parseJoinHash(link.slice(link.indexOf('#')))).toEqual({ ...config, passphrase: '全家口令 with spaces & 符号' })
     expect(parseJoinHash('#home')).toBeNull()
     expect(() => parseJoinHash('#join=@@@')).toThrow('设置链接')
+  })
+})
+
+describe('修改记录', () => {
+  it('修改后同步到另一部手机，旧数值不会被合并回来；改到已有记录的日期被拒绝', async () => {
+    fakeGitHub()
+    const a = storage(), b = storage(), pa = database(), pb = database()
+    useDevice(a); await addChild(kid, pa); await saveMeasurements([rec(kid, '2026-06-15', 97.5), rec(kid, '2026-07-15', 98)], pa); await syncNow(config, pa)
+    useDevice(b); await syncNow(config, pb)
+    useDevice(a)
+    const old = (await exportData(pa)).measurements[0]
+    const fixed = rec(kid, '2026-06-16', 96.5)
+    await replaceMeasurement(old.id, fixed, pa); rememberDeleted(old.id); await syncNow(config, pa)
+    await expect(replaceMeasurement(fixed.id, rec(kid, '2026-07-15'), pa)).rejects.toThrow('已有另一条记录')
+    useDevice(b); await syncNow(config, pb)
+    const got = (await exportData(pb)).measurements
+    expect(got.map(m => [m.date, m.height])).toEqual([['2026-06-16', 96.5], ['2026-07-15', 98]])
   })
 })
