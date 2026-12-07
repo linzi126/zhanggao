@@ -348,7 +348,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
   <div class="app-shell">
     <aside class="sidebar no-print">
       <a class="brand" href="#home" @click="navigate('home')"><img :src="iconUrl" alt="" class="brand-icon"><span>佐佐佑佑长高记<small>HAPPY LITTLE GROWTH</small></span></a>
-      <div class="family-label">我们的家庭 <span>LOCAL FAMILY</span></div>
+      <div class="family-label">林的乖宝长高高！🚀</div>
       <nav aria-label="主导航"><button v-for="item in tabs" :key="item.id" :class="['nav-item', { active: tab === item.id }]" :aria-current="tab === item.id ? 'page' : undefined" @click="navigate(item.id)"><span class="nav-symbol" aria-hidden="true">{{ item.symbol }}</span>{{ item.label }}<span v-if="item.id === 'settings' && needsBackup && !demo" class="nav-dot"></span></button></nav>
       <div class="sidebar-note"><img :src="breadHeroUrl" class="sidebar-mascot" alt="" aria-hidden="true"><p>把成长的小惊喜，<br>一口一口，装进口袋里。</p></div>
       <div class="local-card"><span class="status-dot"></span><strong>只留在这台设备</strong><p>无需账号 · 无云端上传</p><button @click="navigate('settings')">{{ needsBackup && !demo ? '有新数据，去备份 ↗' : '管理本地数据 ↗' }}</button></div>
@@ -356,7 +356,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
     </aside>
 
     <div class="main-shell">
-      <header class="topbar no-print"><div class="breadcrumb">我们的家庭 <span>/</span> {{ pageTitle }}</div><div class="top-actions"><span class="standard-chip" :title="standard.summary">{{ standard.name }}</span><span class="connection"><i :class="['status-dot', { muted: !online }]"></i>{{ !online ? '当前离线' : offlineReady ? '已可离线' : '离线准备中' }}</span><button v-if="syncOn" :class="['sync-chip', { failed: syncError }]" :title="syncError || '点此立即同步'" @click="doSync" :aria-label="syncLabel">☁<span class="sync-text"> {{ syncLabel }}</span></button><button class="icon-button" aria-label="切换深色模式" @click="theme = dark ? 'light' : 'dark'">{{ dark ? '☀' : '☾' }}</button><span class="family-avatar" aria-label="家庭本地模式">家</span></div></header>
+      <header class="topbar no-print"><div class="breadcrumb">林的乖宝长高高！🚀<template v-if="tab !== 'home'"> <span>/</span> {{ pageTitle }}</template></div><div class="top-actions"><span class="standard-chip" :title="standard.summary">{{ standard.name }}</span><span v-if="!online" class="connection"><i class="status-dot muted"></i>当前离线</span><button v-if="syncOn" :class="['sync-chip', { failed: syncError }]" :title="syncError || '点此立即同步'" @click="doSync" :aria-label="syncLabel">☁<span class="sync-text"> {{ syncLabel }}</span></button><button class="icon-button" aria-label="切换深色模式" @click="theme = dark ? 'light' : 'dark'">{{ dark ? '☀' : '☾' }}</button><span class="family-avatar" aria-label="家庭本地模式">家</span></div></header>
       <main>
         <div v-if="demo" class="banner demo-banner no-print"><span>正在查看虚构示例 · 不会写入你的档案</span><button @click="exitDemo">退出示例 →</button></div>
         <div v-if="databaseError" class="banner error-banner" role="alert">{{ databaseError }}</div>
