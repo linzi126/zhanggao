@@ -64,8 +64,8 @@ const editing = computed(() => !!childForm.id)
 const blankTrials = (n: number) => Array.from({ length: n }, () => ({ height: '' as Blank, weight: '' as Blank }))
 /** 头围录入框只对3岁以下默认展开（中国标准头围表0–3岁） */
 const headOpen = reactive<Record<string, boolean>>({})
-const entryKids = reactive<Record<string, { include: boolean; trials: { height: Blank; weight: Blank }[]; head: Blank }>>({})
 const entry = reactive({ date: today, time: '08:00', source: 'home' as MeasurementSource, device: '', notes: '' })
+const entryKids = reactive<Record<string, { include: boolean; trials: { height: Blank; weight: Blank }[]; head: Blank }>>({})
 const trialCount = computed(() => entry.source === 'home' ? 3 : 1)
 const conditions = ref(false), password = ref(''), passwordConfirm = ref(''), pendingBackup = ref<BackupData>(), replaceText = ref(''), fileInput = ref<HTMLInputElement>(), fileName = ref('')
 const storageState = ref('尚未申请'), reminderDate = ref(today), reminderTime = ref('08:00')
@@ -114,8 +114,8 @@ const finalHeight = computed(() => {
 function ageLabel(child: Child) { try { return ageText(child.birthDate, today) } catch { return '日期待核对' } }
 function latestFor(child: Child) { return recordsOf(child).at(-1) }
 function isUnderThree(child: Child) { try { return ageMonthsExact(child.birthDate, entry.date) < 37 } catch { return false } }
-function medianFor(id: string) {
 function postureLabel(child: Child) { try { return postureFor(child.birthDate, entry.date) === 'length' ? '卧位身长' : '站立身高' } catch { return '—' } }
+function medianFor(id: string) {
   const kid = entryKids[id]
   if (!kid || kid.trials.some(t => t.height === '' || t.weight === '')) return null
   try {
@@ -228,7 +228,7 @@ function loadDemo() {
   }))).sort((a, b) => a.date.localeCompare(b.date))
   selectedId.value = 'demo-a'; navigate('home')
 }
-async function exitDemo() { demo.value = false; await run(refresh); navigate('home') }
+async function exitDemo() { demo.value = false; navigate('home'); await run(refresh) }
 function updateConnection() { online.value = navigator.onLine }
 function updateSystemTheme(e: MediaQueryListEvent) { isSystemDark.value = e.matches }
 watch([theme, dark], () => { document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'; store('growup-theme', theme.value) }, { immediate: true })
@@ -359,8 +359,8 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
                 <div class="trial-header"><span>{{ entry.source === 'home' ? '连续三次' : '体检数值' }}</span><span>身长 / 身高 <small>{{ uo('height') }}</small></span><span>体重 <small>{{ uo('weight') }}</small></span></div>
                 <div v-for="(trial, i) in entryKids[child.id].trials" :key="i" class="trial-row"><span><b>0{{ i + 1 }}</b> {{ entry.source === 'home' ? `第${['一', '二', '三'][i]}次` : '数值' }}</span><input v-model.number="trial.height" :aria-label="`${child.name} 第${i + 1}次身高${unitPrefs.height === 'cm' ? '厘米' : '英寸'}`" type="number" inputmode="decimal" step="0.1" :min="unitPrefs.height === 'cm' ? 30 : 11.8" :max="unitPrefs.height === 'cm' ? 200 : 78.8" placeholder="0.0" required><input v-model.number="trial.weight" :aria-label="`${child.name} 第${i + 1}次体重${unitPrefs.weight === 'kg' ? '千克' : '磅'}`" type="number" inputmode="decimal" step="0.01" :min="unitPrefs.weight === 'kg' ? 1 : 2.2" :max="unitPrefs.weight === 'kg' ? 150 : 330" placeholder="0.0" required></div>
                 <div class="head-row"><button v-if="!headOpen[child.id] && entryKids[child.id].head === '' && !isUnderThree(child)" type="button" class="text-button" @click="headOpen[child.id] = true">＋ 头围（选填）</button><label v-else>头围 <span class="optional">选填 · {{ uo('head') }}</span><input v-model.number="entryKids[child.id].head" :aria-label="`${child.name} 头围${unitPrefs.height === 'cm' ? '厘米' : '英寸'}`" type="number" inputmode="decimal" step="0.1" :min="unitPrefs.height === 'cm' ? 25 : 9.9" :max="unitPrefs.height === 'cm' ? 65 : 25.6" placeholder="软尺经眉弓上缘、枕骨最突处绕头一周"></label></div>
-              </div>
                 <div v-if="entry.source === 'home'" class="trial-summary"><span>中位数</span><strong>{{ medianFor(child.id) ? fn('height', medianFor(child.id)!.height) : '—' }} <small>{{ uo('height') }}</small></strong><strong>{{ medianFor(child.id) ? fn('weight', medianFor(child.id)!.weight) : '—' }} <small>{{ uo('weight') }}</small></strong></div>
+              </div>
               <p v-if="!entryChildren.length" class="danger-text">请至少选择一个孩子。</p>
               <p v-if="entry.source === 'home'" class="form-hint">本应用质控：三次身高最大差≤0.5cm，体重最大差≤0.2kg（英制按换算后判断）。超出时先调整姿势或设备，再重测。</p>
               <label>给这次成长写句话 <span class="optional">可选</span><textarea v-model="entry.notes" maxlength="1000" rows="3" placeholder="例如：早饭前测量，最近学会了骑滑步车。"></textarea></label>
@@ -393,5 +393,5 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
       <label>孩子昵称<input v-model="childForm.name" maxlength="24" required autofocus placeholder="例如：小禾"></label><div class="form-grid"><label>生理性别<select v-model="childForm.sex" required><option value="boy">男孩</option><option value="girl">女孩</option></select></label><label>出生日期<input v-model="childForm.birthDate" type="date" :max="today" required></label></div><div class="form-grid"><label>父亲身高 <span class="optional">cm，可选</span><input v-model.number="childForm.fatherHeight" type="number" inputmode="decimal" step="0.1" min="120" max="220" placeholder="例如 172"></label><label>母亲身高 <span class="optional">cm，可选</span><input v-model.number="childForm.motherHeight" type="number" inputmode="decimal" step="0.1" min="120" max="220" placeholder="例如 160"></label></div><label v-if="children.length > (editing ? 1 : 0)" class="checkbox-label"><input v-model="childForm.shareParents" type="checkbox">父母身高同时用于其他孩子</label><p class="form-hint">父母身高用于计算遗传靶身高。建档范围为出生至未满18周岁。</p><p v-if="error" class="danger-text" role="alert">{{ error }}</p><button class="button primary-button full-width" :disabled="busy" type="submit">{{ editing ? '保存修改 →' : '创建档案 →' }}</button></form></dialog>
     <dialog ref="restoreDialog" class="modal" @close="pendingBackup = undefined"><div class="section-heading"><h2>备份已成功解密</h2><button class="icon-button" aria-label="关闭备份预览" @click="restoreDialog?.close()">×</button></div><template v-if="pendingBackup"><p class="muted-text">{{ fileName }}</p><div class="backup-preview"><strong>{{ pendingBackup.children.map(c => c.name).join('、') || '无档案' }}</strong><p>{{ pendingBackup.measurements.length }} 条测量 · 版本 r{{ pendingBackup.revision }}</p><small>{{ pendingBackup.exportedAt }} · 已校验结构与原始测量</small></div><button class="button primary-button full-width" :disabled="busy || demo" @click="verifyCurrent">验证：确认这是本机最新备份</button><div class="restore-area"><h3>需要从文件恢复？</h3><p>这会覆盖本机全部档案与测量。若有数据，须先验证它们的当前备份。</p><label>输入“替换”确认覆盖<input v-model="replaceText" autocomplete="off" placeholder="替换"></label><button class="button danger-button full-width" :disabled="busy || replaceText !== '替换' || demo" @click="replaceData">替换本机数据并恢复</button></div></template><p v-if="error" class="danger-text" role="alert">{{ error }}</p></dialog>
   </div>
-</template>
   <Teleport to="body"><div v-if="printing && selected" class="report-root"><GrowthReport :child="selected" :records="selectedRecords" :series="trendSeries" :standard="standardId" :compare-with="compareWith" :line-mode="lineMode" :unit-prefs="unitPrefs" :today="today" :show-projection="showProjection" :projection-months="projectionMonths" :final="finalHeight" /></div></Teleport>
+</template>
