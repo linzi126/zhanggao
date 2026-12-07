@@ -26,9 +26,6 @@ const chartDescription = computed(() => {
 })
 const nowMonths = computed(() => reference.value ? ageMonths(reference.value.birthDate, props.today) : 0)
 const note = ref('')
-/** 看图说明（一句话） */
-const legendHelp = computed(() => props.standard !== 'cn' ? '中间的「标准体重」线 = 同身高孩子的标准体重，点离它越近越标准。' : '中间的深色线 = 同身高孩子的平均体重；最外面两条线之间 = 正常范围。')
-
 const cnBands = {
   percentile: [
     { label: '3/97%', z: [percentileZ[3], percentileZ[97]], light: '#a50f2a', dark: '#f9a03f' },
@@ -44,6 +41,21 @@ const cnBands = {
   ],
 }
 const obesityColors: Record<number, [string, string]> = { [-20]: ['#a50f2a', '#f9a03f'], [-15]: ['#f8b062', '#c4378f'], 0: ['#11693a', '#5b5bff'], 15: ['#f8b062', '#c4378f'], 20: ['#e5533a', '#e8685a'], 30: ['#a50f2a', '#f9a03f'], 50: ['#6d0a1c', '#ffd27f'] }
+/** 图上几种线的意思（颜色与图中一致） */
+const lineKey = computed(() => {
+  const i = props.dark ? 1 : 0
+  if (props.standard !== 'cn') return [
+    { color: obesityColors[0][i], text: '中间「标准体重」线：同身高孩子的标准体重' },
+    { color: obesityColors[15][i], text: '上学前 ±15%、上学后 ±20% 两条线之间：体型正常（日本肥満度判定）' },
+    { color: '', text: '往上越远越偏胖，往下越远越偏瘦。' },
+  ]
+  const set = cnBands[props.lineMode], edge = props.lineMode === 'percentile' ? set[0] : set[1], mid = set[set.length - 1]
+  return [
+    { color: props.dark ? mid.dark : mid.light, text: '中间这条：同身高孩子的平均体重' },
+    { color: props.dark ? edge.dark : edge.light, text: `${props.lineMode === 'percentile' ? '最外面两条' : '“Z = ±2”两条'}：正常范围的下限和上限，点在两条线中间就是正常` },
+    { color: '', text: '点在上方偏胖，在下方偏瘦。' },
+  ]
+})
 
 /** 估算顶部图例占几行（窄屏会换行），用于给绘图区让出空间，避免图例压住坐标轴 */
 function legendRows(labels: string[], width: number): number {
@@ -136,7 +148,11 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 <template>
   <div :class="['growth-chart-wrap', { dark }]">
     <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="chartDescription"></div>
-    <div class="chart-help"><p class="chart-help-tip">{{ legendHelp }}<span class="no-print">点一下曲线可看具体数字。</span></p></div>
+    <div class="chart-help">
+      <p class="key-title">图上的线是什么意思？</p>
+      <ul class="line-key"><li v-for="l in lineKey" :key="l.text"><i :style="{ background: l.color || 'transparent' }"></i>{{ l.text }}</li></ul>
+      <p class="chart-help-tip no-print">点一下曲线，可以看到那个身高的具体数字。</p>
+    </div>
     <p class="chart-footnote">{{ note }}</p>
   </div>
 </template>
@@ -144,6 +160,10 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 .chart-help { padding: 6px 12px 0; font-size: 14px; line-height: 1.7; }
 .chart-help p { margin: 2px 0; }
 .chart-help-tip { font-size: 12.5px; opacity: .75; }
+.key-title { margin-top: 4px !important; font-weight: 600; }
+.line-key { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.line-key li { display: flex; gap: 8px; align-items: baseline; margin: 2px 0; }
+.line-key i { flex: none; width: 18px; height: 3px; border-radius: 2px; transform: translateY(-3px); }
 .dark .chart-help { color: #e6e6ee; }
 .growth-chart-wrap { background: #fbf9fe; border-radius: 10px; padding: 14px 8px 10px; }
 .growth-chart-wrap.dark { background: #121215; }

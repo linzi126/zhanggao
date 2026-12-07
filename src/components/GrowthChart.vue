@@ -36,22 +36,38 @@ const bands: Record<LineMode, Band[]> = {
   ],
 }
 const reference = computed(() => props.series[0]?.child)
-/** 看图说明（一句话）：中间线是平均，最外两条线之间是正常范围 */
-const legendHelp = computed(() => `中间的深色线 = 平均水平；最外面两条线之间 = 正常范围。${props.compareWith && props.compareWith !== props.standard ? '实线是当前标准，虚线是对比标准。' : ''}`)
+/** 图上几种线的意思（颜色与图中一致） */
+const lineKey = computed(() => {
+  const pick = (b: Band) => props.dark ? b.dark : b.light
+  const [edge, mid] = props.lineMode === 'percentile' ? [bands.percentile[0], bands.percentile[4]] : [bands.z[1], bands.z[3]]
+  return [
+    { color: pick(mid), text: '中间这条：平均水平（正好排在中间）' },
+    { color: pick(edge), text: props.lineMode === 'percentile' ? '最外面两条：正常范围的下限和上限，孩子的点在这两条线中间就是正常' : '“Z = ±2”两条：正常范围的下限和上限，孩子的点在这两条线中间就是正常' },
+    { color: '', text: `其余的线把正常范围再细分成几档，越靠近中间越接近平均。${props.compareWith && props.compareWith !== props.standard ? '实线是当前标准，虚线是对比标准。' : ''}` },
+  ]
+})
 const measuredSeries = computed(() => props.series.map((series, index) => ({
   ...series,
   index,
   records: series.records.filter(record => valueOf(record, props.metric) !== undefined),
 })).filter(series => series.records.length > 0))
 const measuredNames = computed(() => measuredSeries.value.map(series => series.child.name))
-/** 每个孩子最近一次的排名，用大白话说：100个同龄孩子里，比几个高 */
+/**
+ * 每个孩子最近一次测量的结论，用大白话说：属于哪一档 + 在100个同龄同性别孩子里排第几。
+ * 分档用儿童保健常用的百分位五等级：<P3 偏下，P3–P25 中等偏下，P25–P75 中等，P75–P97 中等偏上，>P97 偏上。
+ */
 const plainRanks = computed(() => measuredSeries.value.map(({ child, records, index }) => {
   const r = [...records].sort((a, b) => a.date.localeCompare(b.date)).at(-1)!
-  const p = score(props.standard, child.sex, props.metric, ageMonthsExact(child.birthDate, r.date), valueOf(r, props.metric)!).percentile
-  const word = props.metric === 'weight' ? '重' : props.metric === 'head' ? '大' : '高'
-  const what = props.metric === 'bmi' ? 'BMI' : props.metric === 'head' ? '头围' : ''
-  const text = p === null ? '这个年龄暂无参考数据' : `100个同龄孩子里，${what}比 ${Math.min(99, Math.max(0, Math.round(p)))} 个${word}`
-  return { name: child.name, color: (props.dark ? childColors.dark : childColors.light)[index % childColors.light.length], text }
+  const v = valueOf(r, props.metric)!, p = score(props.standard, child.sex, props.metric, ageMonthsExact(child.birthDate, r.date), v).percentile
+  const k = unitFactor(props.metric, props.unitPrefs), what = props.metric === 'bmi' ? 'BMI' : props.metric === 'height' ? '身高' : metricLabels[props.metric]
+  const shown = `${(v * k).toFixed(props.metric === 'bmi' ? 1 : 1)}${props.metric === 'bmi' ? '' : ` ${unitOf(props.metric, props.unitPrefs)}`}`
+  const color = (props.dark ? childColors.dark : childColors.light)[index % childColors.light.length]
+  if (p === null) return { name: child.name, color, head: `${what} ${shown}`, level: '', ok: true, detail: '这个年龄暂时没有参考数据' }
+  const level = p < 3 ? '偏下' : p < 25 ? '中等偏下' : p < 75 ? '中等' : p <= 97 ? '中等偏上' : '偏上'
+  const ok = p >= 3 && p <= 97
+  const order = props.metric === 'weight' ? '从轻到重' : props.metric === 'height' ? '从矮到高' : '从小到大'
+  const rank = Math.min(100, Math.max(1, Math.round(p) + 1))
+  return { name: child.name, color, head: `${what} ${shown}`, level, ok, detail: `100个同龄${child.sex === 'boy' ? '男孩' : '女孩'}${order}排队，排第 ${rank} 个${ok ? '' : '，超出正常范围，建议复测，持续这样请咨询儿科医生'}` }
 }))
 const chartUnit = computed(() => unitOf(props.metric, props.unitPrefs))
 const chartDescription = computed(() => {
@@ -205,7 +221,12 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
   <div :class="['growth-chart-wrap', { dark }]">
     <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="chartDescription"></div>
     <label v-if="zoomable" class="zoom-control no-print"><input v-model.number="zoom" type="range" min="0" max="100" step="1" aria-label="调整缩放"><span>调整缩放</span></label>
-    <div class="chart-help"><p v-for="r in plainRanks" :key="r.name"><b :style="{ color: r.color }">{{ r.name }}</b>：{{ r.text }}</p><p class="chart-help-tip">{{ legendHelp }}<span class="no-print">点一下曲线可看具体数字。</span></p></div>
+    <div class="chart-help">
+      <div v-for="r in plainRanks" :key="r.name" class="rank-row"><b :style="{ color: r.color }">{{ r.name }}</b> {{ r.head }}<span v-if="r.level" :class="['level', { warn: !r.ok }]">{{ r.level }}{{ r.ok ? ' · 正常' : '' }}</span><small>{{ r.detail }}</small></div>
+      <p class="key-title">图上的线是什么意思？</p>
+      <ul class="line-key"><li v-for="l in lineKey" :key="l.text"><i :style="{ background: l.color || 'transparent' }"></i>{{ l.text }}</li></ul>
+      <p class="chart-help-tip no-print">点一下曲线，可以看到那个年龄的具体数字。</p>
+    </div>
     <p v-if="mixedSex" class="chart-footnote">参考线按{{ reference?.sex === 'boy' ? '男童' : '女童' }}标准绘制；实测记录的百分位按各自性别计算。</p>
   </div>
 </template>
@@ -213,6 +234,15 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 .chart-help { padding: 6px 12px 0; font-size: 14px; line-height: 1.7; }
 .chart-help p { margin: 2px 0; }
 .chart-help-tip { font-size: 12.5px; opacity: .75; }
+.rank-row { padding: 8px 10px; margin: 6px 0; border-radius: 10px; background: #ffffffb3; }
+.dark .rank-row { background: #ffffff10; }
+.rank-row .level { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: #e3f4e6; color: #1d6b37; }
+.rank-row .level.warn { background: #fde6e2; color: #a5301c; }
+.rank-row small { display: block; font-size: 12.5px; opacity: .8; }
+.key-title { margin-top: 10px !important; font-weight: 600; }
+.line-key { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.line-key li { display: flex; gap: 8px; align-items: baseline; margin: 2px 0; }
+.line-key i { flex: none; width: 18px; height: 3px; border-radius: 2px; transform: translateY(-3px); }
 .dark .chart-help { color: #e6e6ee; }
 .growth-chart-wrap { background: #fbf9fe; border-radius: 10px; padding: 14px 8px 10px; }
 .growth-chart-wrap.dark { background: #121215; }

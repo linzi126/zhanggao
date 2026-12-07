@@ -153,6 +153,8 @@ const recordsOf = (child?: Child) => records.value.filter(r => r.childId === chi
 const selectedRecords = computed(() => recordsOf(selected.value))
 const latest = computed(() => selectedRecords.value.at(-1))
 const others = computed(() => children.value.filter(c => c.id !== selected.value?.id))
+/** 其他孩子里，当前图表指标有记录的（没有记录的勾选了也画不出点，所以勾选框不可用并说明原因） */
+const othersMeasured = computed(() => others.value.filter(c => recordsOf(c).some(r => wfhTab.value || valueOf(r, metric.value) !== undefined)))
 const trendSeries = computed(() => selected.value ? [{ child: selected.value, records: selectedRecords.value }, ...(comparison.value ? others.value.map(child => ({ child, records: recordsOf(child) })) : [])] : [])
 const homeSeries = computed(() => selected.value ? [{ child: selected.value, records: selectedRecords.value }] : [])
 const needsBackup = computed(() => revision.value !== verified.value && children.value.length > 0)
@@ -465,7 +467,7 @@ onBeforeUnmount(() => {
           <template v-if="trendView === 'chart'">
             <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in allMetrics" :key="m" :class="{ active: !wfhTab && metric === m }" @click="metric = m; wfhTab = false">{{ chartTabLabels[m] }}</button><button :class="{ active: wfhTab }" @click="wfhTab = true">身高别体重</button></nav>
             <section class="panel">
-              <div class="chart-options no-print"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><label class="inline-select">生长预测 <select v-model="projectionMode" aria-label="生长预测"><option value="off">关</option><option value="12">未来12个月</option><option value="adult">至成年</option></select></label></div>
+              <div class="chart-options no-print"><label v-if="others.length" :class="['checkbox-label', { 'is-disabled': !othersMeasured.length }]"><input :checked="comparison && othersMeasured.length > 0" type="checkbox" :disabled="!othersMeasured.length" @change="comparison = ($event.target as HTMLInputElement).checked">同时显示{{ (othersMeasured.length ? othersMeasured : others).map(c => c.name).join('、') }}<small v-if="!othersMeasured.length">（还没有{{ wfhTab ? '' : metric === 'height' ? '身高' : metricLabels[metric] }}记录，录入后才能一起看）</small></label><label class="inline-select">生长预测 <select v-model="projectionMode" aria-label="生长预测"><option value="off">关</option><option value="12">未来12个月</option><option value="adult">至成年</option></select></label></div>
               <WeightHeightChart v-if="wfhTab" ref="wfhChart" :series="trendSeries" :dark="dark && !printing" :standard="standardId" :line-mode="lineMode" :unit-prefs="unitPrefs" :today="today" @select="showRecord" />
               <GrowthChart v-else ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :compare-with="compareWith" :line-mode="lineMode" :show-projection="showProjection" :unit-prefs="unitPrefs" :projection-months="projectionMonths" :target="metric === 'height' && projectionMode === 'adult' && finalHeight.target ? finalHeight.target : undefined" :today="today" @select="showRecord" />
               <p v-if="!selectedRecords.length" class="chart-empty-note">还没有记录。添加测量后会出现在曲线上。</p>
