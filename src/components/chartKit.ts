@@ -1,0 +1,76 @@
+import type { Child } from '../types'
+
+/** 孩子的曲线配色：与参考线（红/橙/绿）区分开，双胞胎前两位用蓝、紫 */
+export const childColors = { light: ['#2f6fed', '#a34bd6', '#0f9d8a', '#d98200'], dark: ['#5cc8ff', '#ff8fc7', '#7ee08a', '#ffd166'] }
+
+/**
+ * 孩子的圆形徽章（图表里代表这个孩子的标识）：有头像用头像，没有就用名字的第一个字。
+ * 外圈是孩子的曲线颜色。返回 PNG data URL；头像还在加载时返回 undefined，加载完调用 ready 重画。
+ */
+const cache = new Map<string, string>()
+const loading = new Set<string>()
+export function badge(child: Child, color: string, ready: () => void): string | undefined {
+  const key = `${child.id}|${color}|${child.avatar?.length ?? 0}|${child.avatar?.slice(-32) ?? child.name}`
+  const hit = cache.get(key)
+  if (hit) return hit
+  if (!child.avatar) { const url = paint(child, color); if (url) cache.set(key, url); return url }
+  if (!loading.has(key)) {
+    loading.add(key)
+    const img = new Image()
+    img.onload = () => { const url = paint(child, color, img); if (url) cache.set(key, url); loading.delete(key); ready() }
+    img.onerror = () => { const url = paint(child, color); if (url) cache.set(key, url); loading.delete(key); ready() }
+    img.src = child.avatar
+  }
+  return undefined
+}
+function paint(child: Child, color: string, img?: HTMLImageElement): string | undefined {
+  const size = 96, c = document.createElement('canvas'); c.width = c.height = size
+  const g = c.getContext('2d'); if (!g) return undefined
+  const r = size / 2
+  g.beginPath(); g.arc(r, r, r, 0, Math.PI * 2); g.fillStyle = color; g.fill()
+  g.beginPath(); g.arc(r, r, r - 6, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill()
+  g.save(); g.beginPath(); g.arc(r, r, r - 10, 0, Math.PI * 2); g.clip()
+  if (img) {
+    const s = Math.min(img.naturalWidth, img.naturalHeight) || 1
+    g.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 10, 10, size - 20, size - 20)
+  } else {
+    g.fillStyle = color; g.fillRect(0, 0, size, size)
+    g.fillStyle = '#ffffff'; g.font = `600 ${size * 0.42}px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif`
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText([...child.name.trim()][0] ?? '?', r, r + 2)
+  }
+  g.restore()
+  return c.toDataURL('image/png')
+}
+
+/** 月龄 → “2岁3个月” */
+export function ageLabel(months: number): string {
+  const m = Math.max(0, months), y = Math.floor(m / 12), rest = Math.floor(m - y * 12)
+  return y ? `${y}岁${rest ? `${rest}个月` : ''}` : `${Math.floor(m)}个月${m < 3 ? `${Math.round((m - Math.floor(m)) * 30)}天` : ''}`
+}
+
+interface AxisParam { seriesName: string; value: unknown; data: unknown; axisValue: number }
+/**
+ * 十字准线的提示框：准线位置的横坐标、各条参考线在此处的数值、附近的实测记录。
+ * childNames 用来区分孩子的实测点；tol 为横轴上“附近”的范围。
+ */
+export function crosshairText(raw: unknown, head: (x: number) => string, unit: string, childNames: string[], tol: number, digits = 1): string {
+  const params = (Array.isArray(raw) ? raw : [raw]) as AxisParam[]
+  if (!params.length) return ''
+  const x = Number(params[0].axisValue)
+  const refs = new Map<string, number[]>(), records: string[] = []
+  for (const p of params) {
+    const v = p.value as [number, number | null] | undefined
+    if (!Array.isArray(v) || v[1] === null || v[1] === undefined || Math.abs(v[0] - x) > tol) continue
+    const tip = (p.data as { tip?: string } | null)?.tip
+    if (tip) { records.push(tip); continue }
+    if (childNames.includes(p.seriesName)) continue
+    refs.set(p.seriesName, [...(refs.get(p.seriesName) ?? []), v[1]])
+  }
+  const lines = [head(x)]
+  if (refs.size) {
+    lines.push('参考线在此处：')
+    for (const [name, vs] of refs) lines.push(`  ${name}　${[...vs].sort((a, b) => a - b).map(v => v.toFixed(digits)).join(' / ')} ${unit}`.trimEnd())
+  }
+  if (records.length) lines.push('—— 附近的记录 ——', ...records)
+  return lines.join('\n')
+}

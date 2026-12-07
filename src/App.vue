@@ -18,6 +18,7 @@ type Tab = 'home' | 'trend' | 'entry' | 'settings'
 type Blank = number | ''
 const tabs = [{ id: 'home', label: '成长概览', symbol: '◫' }, { id: 'trend', label: '生长曲线', symbol: '⌁' }, { id: 'entry', label: '记录测量', symbol: '＋' }, { id: 'settings', label: '设置与备份', symbol: '⚙' }] as const
 const iconUrl = `${import.meta.env.BASE_URL}bread-badge.svg`
+const installIconUrl = `${import.meta.env.BASE_URL}bread-icon-192.png`
 const breadHeroUrl = `${import.meta.env.BASE_URL}bread-hero.svg`
 const printing = ref(false)
 /** PDF 报告：挂载打印专用的报告（全部曲线 + 记录表），等 SVG 图表画完再调起打印 */
@@ -51,6 +52,29 @@ const syncOn = ref(!!loadConfig()), syncing = ref(false), syncError = ref(''), s
 const syncForm = reactive({ owner: loadConfig()?.owner ?? 'linzi126', repo: loadConfig()?.repo ?? 'zhanggao-data', token: '', passphrase: '' })
 const syncLabel = computed(() => syncing.value ? '同步中…' : syncError.value ? '同步失败' : syncAt.value ? `已同步 ${new Date(syncAt.value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : '未同步')
 let syncTimer: ReturnType<typeof setTimeout> | undefined
+/** 安装到手机桌面：安卓/电脑 Chrome 用浏览器的安装弹窗；iPhone/iPad 只能在 Safari 里“添加到主屏幕”，显示步骤说明 */
+interface InstallPrompt extends Event { prompt(): Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }
+const ua = navigator.userAgent
+const isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+const isAndroid = /android/i.test(ua), inWeChat = /micromessenger/i.test(ua), iosNotSafari = isIOS && /crios|fxios|edgios|micromessenger|qq\//i.test(ua)
+const installed = ref(matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true)
+const installEvent = ref<InstallPrompt>()
+const installHidden = ref(localStorage.getItem('growup-install-hidden') === '1')
+const showInstall = computed(() => !installed.value && !installHidden.value && !demo.value && (!!installEvent.value || isIOS || isAndroid))
+const installHelp = computed(() => inWeChat ? '微信里不能安装：点右上角「···」，选「在浏览器打开」，再按提示添加到桌面。'
+  : iosNotSafari ? 'iPhone 只能用 Safari 添加：请复制网址，用 Safari 打开，再点底部「分享」按钮，选「添加到主屏幕」。'
+  : isIOS ? '在 Safari 里点底部的「分享」按钮（方框带向上箭头），往下找到「添加到主屏幕」，点「添加」。'
+  : installEvent.value ? '点「安装到桌面」，以后在手机桌面上一点就能打开，和普通App一样全屏使用。'
+  : '点浏览器右上角菜单「⋮」，选「添加到主屏幕」或「安装应用」。')
+async function installApp() {
+  const e = installEvent.value; if (!e) return
+  await e.prompt(); const { outcome } = await e.userChoice
+  installEvent.value = undefined
+  if (outcome === 'accepted') message.value = '已添加到桌面，以后点桌面图标就能打开。'
+}
+function hideInstall() { installHidden.value = true; localStorage.setItem('growup-install-hidden', '1') }
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent.value = e as InstallPrompt })
+window.addEventListener('appinstalled', () => { installed.value = true; installEvent.value = undefined })
 async function doSync() {
   if (!syncOn.value || demo.value || !navigator.onLine) return
   syncing.value = true
@@ -362,6 +386,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
         <div v-if="databaseError" class="banner error-banner" role="alert">{{ databaseError }}</div>
         <div v-if="updateAvailable" class="banner no-print"><span>新版本已准备好。请先保存当前输入并完成备份。</span><button @click="updateSW(true)">更新应用</button></div>
         <div v-if="error && !childDialog?.open" class="banner error-banner" role="alert">{{ error }}<button aria-label="关闭错误提示" @click="error = ''">×</button></div>
+        <div v-if="showInstall && ready" class="install-card no-print"><img :src="installIconUrl" alt=""><div><strong>放到手机桌面，一点就打开</strong><small>{{ installHelp }}</small></div><span class="install-actions"><button v-if="installEvent" class="button primary-button" @click="installApp">安装到桌面</button><button class="text-button" @click="hideInstall">{{ installEvent ? '以后再说' : '知道了' }}</button></span></div>
         <div v-if="message" class="banner success-banner no-print" role="status">{{ message }}<button aria-label="关闭提示" @click="message = ''">×</button></div>
 
         <template v-if="!ready"><div class="empty-state">正在打开本机成长手账…</div></template>
@@ -478,7 +503,8 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
             <p class="form-hint">切换标准不会改动任何记录：只保存原始测量，百分位和Z值按所选标准实时计算。“核实中”的标准在原文数值录入并逐项核对前不参与评分。</p>
           </section>
           <div class="settings-grid"><section class="panel"><div class="section-heading"><h2>加密备份与恢复</h2><span :class="['pill', { 'warning-pill': needsBackup && !demo }]">{{ needsBackup && !demo ? '有新数据待备份' : '已验证 / 尚无数据' }}</span></div><p class="muted-text">设置至少12个字符的口令。文件使用 AES-256-GCM 加密，口令不会保存，也无法找回。</p><fieldset :disabled="busy || demo || !!databaseError"><label>备份口令<input v-model="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少12个字符，建议使用长口令"></label><label>再次输入口令（导出时必填）<input v-model="passwordConfirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="确认你的备份口令"></label><button class="button primary-button full-width" :disabled="!children.length" @click="exportBackup">1. 导出加密备份</button><p class="form-hint">确认文件已下载后，把刚导出的文件选回来验证。仅点击下载不会解除备份提醒。</p><input ref="fileInput" class="sr-only" type="file" aria-label="选择加密备份文件" @change="readBackup"><button class="button secondary-button full-width" @click="fileInput?.click()">2. 选择文件，验证或恢复</button></fieldset><p class="form-hint">恢复会替换本机全部档案和记录；有现有数据时，须先验证现有数据的备份。可导入旧版（v0.1）备份。建议加密文件在另一设备保留一份。</p><div class="security-note">备份文件加密（含头像）；IndexedDB中的本机记录未额外加密。请使用自己的设备和浏览器账号。</div></section>
-          <div class="settings-stack"><section class="panel"><h2>设备存储</h2><div class="storage-summary"><span>{{ children.length }} 个档案</span><span>{{ records.length }} 条记录</span><span>数据版本 r{{ revision }}</span></div><p class="muted-text">{{ storageState }}</p><button class="button secondary-button" :disabled="busy" @click="requestStorage">申请持久化存储</button><p class="form-hint">清除网站数据、卸载或更换浏览器可能丢失本机记录。持久化授权不能代替备份。</p></section><section class="panel"><h2>外观与单位</h2><label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><div class="form-grid"><label>身高单位<select v-model="unitPrefs.height" aria-label="身高单位"><option value="cm">厘米 cm</option><option value="in">英寸 in</option></select></label><label>体重单位<select v-model="unitPrefs.weight" aria-label="体重单位"><option value="kg">千克 kg</option><option value="lb">磅 lb</option></select></label></div><p class="form-hint">可混用（例如厘米 + 磅）。记录始终按厘米/千克保存，切换单位不改动数据。</p></section><section class="panel sync-panel"><h2>云同步（GitHub 私有仓库）</h2>
+          <div class="settings-stack"><section class="panel"><h2>设备存储</h2><div class="storage-summary"><span>{{ children.length }} 个档案</span><span>{{ records.length }} 条记录</span><span>数据版本 r{{ revision }}</span></div><p class="muted-text">{{ storageState }}</p><button class="button secondary-button" :disabled="busy" @click="requestStorage">申请持久化存储</button><p class="form-hint">清除网站数据、卸载或更换浏览器可能丢失本机记录。持久化授权不能代替备份。</p></section><section class="panel"><h2>外观与单位</h2><label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><div class="form-grid"><label>身高单位<select v-model="unitPrefs.height" aria-label="身高单位"><option value="cm">厘米 cm</option><option value="in">英寸 in</option></select></label><label>体重单位<select v-model="unitPrefs.weight" aria-label="体重单位"><option value="kg">千克 kg</option><option value="lb">磅 lb</option></select></label></div><p class="form-hint">可混用（例如厘米 + 磅）。记录始终按厘米/千克保存，切换单位不改动数据。</p></section><section class="panel install-panel"><h2>安装到手机桌面</h2><p v-if="installed" class="muted-text">已经是从桌面打开的，无需再安装。</p><template v-else><p class="muted-text">{{ installHelp }}</p><p class="muted-text">安卓：Chrome、Edge、华为/小米/三星自带浏览器都可以。iPhone/iPad：只能用 Safari。安装后数据仍保存在这部手机上，开启云同步可在全家手机间共享。</p><button v-if="installEvent" class="button primary-button" @click="installApp">安装到桌面</button></template></section>
+            <section class="panel sync-panel"><h2>云同步（GitHub 私有仓库）</h2>
               <p class="muted-text">多部手机共用同一份数据：每次记录后自动加密，保存到你自己的 GitHub 私有仓库。GitHub 上只有密文，没有家庭口令打不开。每部手机设置一次即可。</p>
               <template v-if="syncOn"><p><strong>{{ syncLabel }}</strong><span v-if="syncAt"> · {{ new Date(syncAt).toLocaleString('zh-CN') }}</span></p><p v-if="syncError" class="danger-text">{{ syncError }}</p><p class="muted-text">打开应用、记录、修改后都会自动同步。让家人的手机也看到：复制下面的链接发给家人，对方点开即可，不用填任何东西。</p><div class="button-row"><button class="button primary-button" :disabled="demo" @click="copyJoinLink">复制给家人的链接</button><button class="text-button danger-text" @click="disableSync">断开这部手机</button></div></template>
               <form v-else class="sync-form" @submit.prevent="enableSync"><div class="form-grid"><label>GitHub 用户名<input v-model="syncForm.owner" autocomplete="off" autocapitalize="off" required></label><label>私有仓库名<input v-model="syncForm.repo" autocomplete="off" autocapitalize="off" required></label></div><label>访问令牌<input v-model="syncForm.token" type="password" autocomplete="off" placeholder="github_pat_…" required></label><label>家庭口令 <span class="optional">至少12个字符，每部手机填同一个，忘记无法找回</span><input v-model="syncForm.passphrase" type="password" autocomplete="new-password" minlength="12" required></label><button class="button primary-button" :disabled="busy || demo">开启并同步</button></form>

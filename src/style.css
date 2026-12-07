@@ -68,3 +68,8 @@ html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{content:"";di
 .sync-form{display:grid;gap:10px}.sync-panel .button-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .sync-chip{white-space:nowrap}@media(max-width:760px){.sync-chip .sync-text{display:none}.sync-chip{padding:3px 8px;font-size:13px}}
 .edit-delete{display:block;margin:12px auto 0}
+/* 安装到桌面 */
+.install-card{display:flex;align-items:center;gap:12px;margin:0 0 16px;padding:12px 14px;border-radius:18px;background:#fff7e6;border:1px solid #f0d9a8;box-shadow:0 6px 18px #c8873a1f}.install-card img{width:44px;height:44px;border-radius:12px;flex:none}.install-card>div{flex:1;min-width:0;display:grid;gap:2px}.install-card small{color:var(--muted);line-height:1.5}.install-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+[data-theme=dark] .install-card,.dark .install-card{background:#2a2620;border-color:#4a4032}
+@media (max-width:560px){.install-card{flex-wrap:wrap}.install-actions{width:100%}}
+.legend-help{line-height:1.7}
