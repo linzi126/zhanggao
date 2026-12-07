@@ -19,15 +19,16 @@ let chart: echarts.ECharts | undefined
 let observer: ResizeObserver | undefined
 
 /**
- * 成对的参考线（上下同色），用中文名称。百分位按儿童保健常用的“五等级百分位法”只画 P3/P97、P25/P75、P50：
- * P3–P97 之间为正常范围，P25–P75 之间为“中等”，线外为“偏下/偏上”，与图下的文字结论一一对应。
+ * 成对的参考线（上下同色）。百分位按 WS/T 423 附录A 公布的 7 个节点：P3、P10、P25、P50、P75、P90、P97；
+ * 图例用“官方记法 + 中文含义”。P3–P97 之间为正常范围（浅绿），P25–P75 为“中等”（深一层绿）。
  */
 interface Band { label: string; z: number[]; light: string; dark: string; width: number }
 const bands: Record<LineMode, Band[]> = {
   percentile: [
-    { label: '正常上下限', z: [-1.880794, 1.880794], light: '#a50f2a', dark: '#f9a03f', width: 1.8 },
-    { label: '中等范围', z: [-0.67449, 0.67449], light: '#66bd63', dark: '#8a2be2', width: 1.6 },
-    { label: '平均水平', z: [0], light: '#11693a', dark: '#5b5bff', width: 2 },
+    { label: 'P3/P97 正常上下限', z: [-1.880794, 1.880794], light: '#a50f2a', dark: '#f9a03f', width: 1.8 },
+    { label: 'P10/P90', z: [-1.281552, 1.281552], light: '#f8b062', dark: '#c4378f', width: 1.6 },
+    { label: 'P25/P75 中等范围', z: [-0.67449, 0.67449], light: '#66bd63', dark: '#8a2be2', width: 1.6 },
+    { label: 'P50 平均水平', z: [0], light: '#11693a', dark: '#5b5bff', width: 2 },
   ],
   z: [
     { label: '±3个标准差', z: [-3, 3], light: '#6d0a1c', dark: '#ffd27f', width: 1.4 },
@@ -42,11 +43,12 @@ const lineKey = computed(() => {
   const pick = (b: Band) => props.dark ? b.dark : b.light
   const both = props.compareWith && props.compareWith !== props.standard ? [{ color: '', text: '实线是当前标准，虚线是对比标准。' }] : []
   if (props.lineMode === 'percentile') {
-    const [edge, mid, avg] = bands.percentile
+    const [edge, p10, mid, avg] = bands.percentile
     return [
-      { color: pick(avg), text: '平均水平：正好排在中间（医学上叫第50百分位、中位数）' },
-      { color: pick(mid), text: '中等范围：颜色较深的绿色区域是“中等”，100个孩子里中间的那50个（第25–75百分位）' },
-      { color: pick(edge), text: '正常上下限：两条红线包住的整片浅绿区域都算正常；低于下线是“偏下”，高于上线是“偏上”（第3、97百分位）' },
+      { color: pick(avg), text: 'P50 平均水平：正好排在中间（中位数）' },
+      { color: pick(p10), text: 'P10/P90：100个孩子里约10个低于下线、10个高于上线' },
+      { color: pick(mid), text: 'P25/P75 中等范围：颜色较深的绿色区域是“中等”，100个孩子里中间的那50个' },
+      { color: pick(edge), text: 'P3/P97 正常上下限：两条红线包住的整片浅绿区域都算正常；低于下线是“偏下”，高于上线是“偏上”' },
       ...both,
     ]
   }
@@ -147,7 +149,7 @@ function draw() {
     for (const band of bands[props.lineMode]) {
       const lines = band.z.map(z => addLine(props.standard, band.label, z, props.dark ? band.dark : band.light, band.width))
       // 一对线之间涂浅绿：正常范围一层，中等范围（或±1）再叠一层
-      const depth = band.label.startsWith('正常上下限') ? 0.1 : band.label === '中等范围' || band.label === '±1个标准差' ? 0.14 : 0
+      const depth = band.label.includes('正常上下限') ? 0.1 : band.label.includes('中等范围') || band.label === '±1个标准差' ? 0.14 : 0
       const zone = depth && lines[0] && lines[1] ? zoneSeries(lines[0], lines[1], props.dark ? '#7bd389' : '#66bd63', depth) : undefined
       if (zone) series.unshift(zone as never)
     }

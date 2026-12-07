@@ -28,9 +28,10 @@ const nowMonths = computed(() => reference.value ? ageMonths(reference.value.bir
 const note = ref('')
 const cnBands = {
   percentile: [
-    { label: '正常上下限', z: [percentileZ[3], percentileZ[97]], light: '#a50f2a', dark: '#f9a03f' },
-    { label: '中等范围', z: [percentileZ[25], percentileZ[75]], light: '#66bd63', dark: '#8a2be2' },
-    { label: '平均水平', z: [0], light: '#11693a', dark: '#5b5bff' },
+    { label: 'P3/P97 正常上下限', z: [percentileZ[3], percentileZ[97]], light: '#a50f2a', dark: '#f9a03f' },
+    { label: 'P10/P90', z: [percentileZ[10], percentileZ[90]], light: '#f8b062', dark: '#c4378f' },
+    { label: 'P25/P75 中等范围', z: [percentileZ[25], percentileZ[75]], light: '#66bd63', dark: '#8a2be2' },
+    { label: 'P50 平均水平', z: [0], light: '#11693a', dark: '#5b5bff' },
   ],
   z: [
     { label: '±3个标准差', z: [-3, 3], light: '#6d0a1c', dark: '#ffd27f' },
@@ -55,11 +56,12 @@ const lineKey = computed(() => {
   ]
   const pick = (b: { light: string; dark: string }) => props.dark ? b.dark : b.light
   if (props.lineMode === 'percentile') {
-    const [edge, mid, avg] = cnBands.percentile
+    const [edge, p10, mid, avg] = cnBands.percentile
     return [
-      { color: pick(avg), text: '平均水平：同身高孩子的平均体重（第50百分位）' },
-      { color: pick(mid), text: '中等范围：颜色较深的绿色区域，体重“中等”（第25–75百分位）' },
-      { color: pick(edge), text: '正常上下限：两条红线包住的整片浅绿区域都算正常；高于上线偏胖，低于下线偏瘦（第3、97百分位）' },
+      { color: pick(avg), text: 'P50 平均水平：同身高孩子的平均体重' },
+      { color: pick(p10), text: 'P10/P90：100个同身高孩子里约10个体重低于下线、10个高于上线' },
+      { color: pick(mid), text: 'P25/P75 中等范围：颜色较深的绿色区域，体重“中等”' },
+      { color: pick(edge), text: 'P3/P97 正常上下限：两条红线包住的整片浅绿区域都算正常；高于上线偏胖，低于下线偏瘦' },
     ]
   }
   const [far, edge, near, avg] = cnBands.z
@@ -87,9 +89,9 @@ function draw() {
   if (props.standard === 'cn') {
     note.value = nowMonths.value >= 84 ? 'WS/T 423 身高别体重适用于7岁以下；超出范围时只显示实测点。' : `${posture === 'length' ? '0–2岁 身长别体重（附录A.5/A.6）' : '2–7岁 身高别体重（附录A.7/A.8）'}；每个记录按测量时的年龄选表评分。`
     if (nowMonths.value < 84) for (const band of cnBands[props.lineMode]) {
-      const depth = band.label.startsWith('正常上下限') ? 0.1 : band.label === '中等范围' || band.label === '±1个标准差' ? 0.14 : 0
+      const depth = band.label.includes('正常上下限') ? 0.1 : band.label.includes('中等范围') || band.label === '±1个标准差' ? 0.14 : 0
       if (depth && band.z.length === 2) { const zone = zoneSeries(cnWfhCurve(sex, posture, band.z[0]).map(([x, y]) => [x * kx, y * ky]), cnWfhCurve(sex, posture, band.z[1]).map(([x, y]) => [x * kx, y * ky]), props.dark ? '#7bd389' : '#66bd63', depth); if (zone) series.unshift(zone as never) }
-      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, endLabel: endTag(band.label, z, props.dark ? band.dark : band.light, props.dark), lineStyle: { width: band.label === '平均水平' ? 2 : 1.6 }, emphasis: { disabled: true } })
+      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, endLabel: endTag(band.label, z, props.dark ? band.dark : band.light, props.dark), lineStyle: { width: band.label.includes('平均水平') ? 2 : 1.6 }, emphasis: { disabled: true } })
       legend.push(band.label)
     }
   } else {
