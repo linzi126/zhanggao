@@ -2,13 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
-import { AriaComponent, GridComponent, LegendComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { GridComponent, LegendComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonthsExact, ageText, METRIC_UNITS, metricLabels, unitFactor, unitOf, valueOf, type UnitPrefs } from '../domain'
 import { curve, getStandard, projection, score, type LineMode, type StandardId } from '../standards'
 import type { Child, Measurement, Metric } from '../types'
 import { ageLabel, badge, childColors, crosshairText } from './chartKit'
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
 const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean; compareWith?: StandardId; projectionMonths?: number; target?: { low: number; mid: number; high: number }; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', projectionMonths: 12, unitPrefs: () => METRIC_UNITS, lineMode: 'percentile', showProjection: false, zoomable: true })
@@ -40,6 +40,15 @@ const reference = computed(() => props.series[0]?.child)
 const legendHelp = computed(() => (props.compareWith && props.compareWith !== props.standard ? '实线是当前标准，虚线是对比标准。' : '') + (props.lineMode === 'percentile'
   ? '“3/97%”是一对线：100个同龄、同性别的孩子里，约3个低于下面那条、3个高于上面那条；“10/90%”“25/75%”同理。“50%”是中位数，正好排在中间。点落在哪两条线之间，就大致排在那个位置。'
   : 'Z值表示离同龄平均水平有几个标准差：“Z = 0”是平均；±1之间约占68%的孩子，±2之间约95%，±3之间约99.7%。'))
+const chartUnit = computed(() => unitOf(props.metric, props.unitPrefs))
+const chartDescription = computed(() => {
+  const names = props.series.map(s => s.child.name).join('、')
+  const metricName = metricLabels[props.metric]
+  const standardName = getStandard(props.standard).name
+  const sex = reference.value?.sex === 'boy' ? '男童' : '女童'
+  const line = props.lineMode === 'percentile' ? '百分位' : 'Z值'
+  return `${names}的${metricName}随年龄变化，单位为 ${chartUnit.value}，参考线为${standardName}${sex}${line}曲线。精确数值见表格。`
+})
 const mixedSex = computed(() => props.series.some(s => s.child.sex !== reference.value?.sex))
 
 /** 横轴范围：从出生开始到“现在”（或延续参考末端）之后，缩放滑杆把左端向最近的记录收拢 */
@@ -71,7 +80,7 @@ function draw() {
   const ink = props.dark ? '#e6e6ee' : '#1b1b1f'
   const muted = props.dark ? '#b9b9c6' : '#45464f'
   const pack = getStandard(props.standard)
-  const k = unitFactor(props.metric, props.unitPrefs), unit = unitOf(props.metric, props.unitPrefs)
+  const k = unitFactor(props.metric, props.unitPrefs), unit = chartUnit.value
   const series: LineSeriesOption[] = []
   const legendLines: string[] = []
   /** 画一条参考线；该标准在可见范围内没有此指标的数据（如日本标准的头围）时不画、不进图例 */
@@ -140,7 +149,6 @@ ${(t.mid * k).toFixed(1)} ${unit}（${(t.low * k).toFixed(1)}–${(t.high * k).t
   chart.setOption({
     animation: false,
     backgroundColor: 'transparent',
-    aria: { enabled: true, description: `${props.series.map(s => s.child.name).join('、')}的${metricLabels[props.metric]}随年龄变化，参考线为${pack.name}${sex === 'boy' ? '男童' : '女童'}${props.lineMode === 'percentile' ? '百分位' : 'Z值'}曲线。精确数值见表格。` },
     title: { text: `${props.compareWith && props.compareWith !== props.standard ? '中日对比 ' : pack.name}${metricLabels[props.metric]}${kind}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 }, subtext, itemGap: 4, subtextStyle: { color: muted, fontSize: 12 } },
     legend: [
       { top: subtext ? 46 : 26, left: 'center', data: legendLines, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 12, textStyle: { color: ink, fontSize: 12 } },
@@ -179,7 +187,7 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 <template>
   <div :class="['growth-chart-wrap', { dark }]">
-    <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的${metricLabels[metric]}曲线，可在表格查看精确记录`"></div>
+    <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="chartDescription"></div>
     <label v-if="zoomable" class="zoom-control no-print"><input v-model.number="zoom" type="range" min="0" max="100" step="1" aria-label="调整缩放"><span>调整缩放</span></label>
     <p class="chart-footnote legend-help"><b>怎么看参考线：</b>{{ legendHelp }}<span class="no-print"> 点按或在曲线上滑动，会出现十字准线，显示该年龄的参考值和附近的记录。</span></p>
     <p v-if="mixedSex" class="chart-footnote">参考线按 {{ reference?.name }} 的生理性别绘制；其他孩子的百分位仍按各自性别计算。</p>
