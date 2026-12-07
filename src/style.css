@@ -74,3 +74,4 @@ html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{content:"";di
 @media (max-width:560px){.install-card{flex-wrap:wrap}.install-actions{width:100%}}
 .legend-help{line-height:1.7}
 .join-link { width: 100%; font: 0.85rem/1.4 ui-monospace, monospace; word-break: break-all; resize: none; -webkit-user-select: all; user-select: all; }
+.checkbox-label.is-disabled{opacity:.6;cursor:not-allowed}.checkbox-label small{color:var(--muted);margin-left:2px}
