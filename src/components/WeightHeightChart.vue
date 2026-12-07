@@ -37,6 +37,13 @@ const obesityColors: Record<number, [string, string]> = { [-20]: ['#a50f2a', '#f
 const childColors = { light: ['#111111', '#4d4d4d', '#1f4e9c', '#7a3e9d'], dark: ['#e0e0e0', '#a8a8a8', '#8fb4ff', '#d7a6f2'] }
 const childSymbols = ['circle', 'rect', 'triangle', 'diamond']
 
+/** 估算顶部图例占几行（窄屏会换行），用于给绘图区让出空间，避免图例压住坐标轴 */
+function legendRows(labels: string[], width: number): number {
+  const text = (t: string) => [...t].reduce((w, c) => w + (c.charCodeAt(0) > 255 ? 12 : 7), 0)
+  let rows = labels.length ? 1 : 0, x = 0
+  for (const l of labels) { const w = 14 + 5 + text(l) + 12; if (x + w > width - 24 && x > 0) { rows++; x = 0 } x += w }
+  return rows
+}
 function draw() {
   if (!chart || !reference.value) return
   const sex = reference.value.sex, kx = unitFactor('height', props.unitPrefs), ky = unitFactor('weight', props.unitPrefs)
@@ -75,15 +82,16 @@ function draw() {
   const [ta, tb] = props.standard === 'cn' ? cnWfhRange(posture) : nowMonths.value < 72 ? [70, 120] : [101, 180]
   const min = xs.length ? Math.max(ta * kx, Math.floor(Math.min(...xs) - 10 * kx)) : ta * kx
   const max = xs.length ? Math.min(tb * kx, Math.ceil(Math.max(...xs) + 15 * kx)) : tb * kx
+  const top = 38 + Math.max(1, legendRows(legend, chart.getWidth())) * 20
   chart.setOption({
     animation: false, backgroundColor: 'transparent',
     aria: { enabled: true, description: `${props.series.map(s => s.child.name).join('、')}的身高别体重，参考${getStandard(props.standard).name}。` },
     title: { text: `${getStandard(props.standard).name}${props.standard === 'cn' ? '身高别体重' : '肥満度'}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 } },
     legend: [
       { top: 26, left: 'center', data: legend, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 10, textStyle: { color: ink, fontSize: 12 } },
-      { orient: 'vertical', top: 86, left: 66, data: props.series.map((s, i) => ({ name: s.child.name, icon: childSymbols[i % childSymbols.length] })), itemWidth: 10, itemHeight: 10, textStyle: { color: ink, fontSize: 13 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', padding: [4, 6] },
+      { orient: 'vertical', top: top + 8, left: 66, data: props.series.map((s, i) => ({ name: s.child.name, icon: childSymbols[i % childSymbols.length] })), itemWidth: 10, itemHeight: 10, textStyle: { color: ink, fontSize: 13 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', padding: [4, 6] },
     ],
-    grid: { left: 58, right: 18, top: 78, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5 },
+    grid: { left: 58, right: 18, top, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5 },
     tooltip: { trigger: 'item', renderMode: 'richText', backgroundColor: props.dark ? '#2b2b31' : '#f0eff4', borderWidth: 0, padding: [10, 14], textStyle: { color: props.dark ? '#e6e6ee' : '#3a3a40', fontSize: 13, lineHeight: 20 }, formatter: (p: unknown) => (p as { data: { tip?: string } }).data?.tip ?? '' },
     xAxis: { type: 'value', min, max, name: `身高（${unitOf('height', props.unitPrefs)}）`, nameLocation: 'middle', nameGap: 26, nameTextStyle: { color: ink, fontSize: 13 }, axisLabel: { color: muted }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
     yAxis: { type: 'value', scale: true, name: `体重（${unitOf('weight', props.unitPrefs)}）`, nameLocation: 'middle', nameGap: 38, nameTextStyle: { color: ink, fontSize: 13, fontWeight: 600 }, axisLabel: { color: muted }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
@@ -99,7 +107,7 @@ onMounted(() => {
   // 报告/打印用 SVG：矢量输出，PDF 中放大不发虚
   chart = echarts.init(root.value!, undefined, { renderer: props.renderer })
   chart.on('click', event => { const data = event.data as { recordId?: string }; if (data?.recordId) emit('select', data.recordId) })
-  observer = new ResizeObserver(() => chart?.resize()); observer.observe(root.value!)
+  observer = new ResizeObserver(() => { chart?.resize(); draw() }); observer.observe(root.value!)
   draw()
 })
 watch(() => [props.series, props.dark, props.standard, props.lineMode, props.today, props.unitPrefs], draw, { deep: true })

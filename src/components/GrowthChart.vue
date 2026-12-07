@@ -52,6 +52,13 @@ function xRange() {
   return { min, max }
 }
 
+/** 估算顶部图例占几行（窄屏会换行），用于给绘图区让出空间，避免图例压住坐标轴 */
+function legendRows(labels: string[], width: number): number {
+  const text = (t: string) => [...t].reduce((w, c) => w + (c.charCodeAt(0) > 255 ? 12 : 7), 0)
+  let rows = labels.length ? 1 : 0, x = 0
+  for (const l of labels) { const w = 14 + 5 + text(l) + 12; if (x + w > width - 24 && x > 0) { rows++; x = 0 } x += w }
+  return rows
+}
 function draw() {
   if (!chart || !reference.value) return
   const sex = reference.value.sex
@@ -120,7 +127,7 @@ ${(t.mid * k).toFixed(1)} ${unit}（${(t.low * k).toFixed(1)}–${(t.high * k).t
   // 没有任何参考线时说明原因（例如日本2000年数据不含头围；中国头围表只到3岁）
   const missing = props.compareWith && props.compareWith !== props.standard ? [props.standard, props.compareWith].filter(id => !legendLines.some(l => l.startsWith(getStandard(id).name.replace('标准', '')))) : legendLines.length ? [] : [props.standard]
   const subtext = missing.length ? `${missing.map(id => getStandard(id).name).join('、')}在此年龄范围没有${metricLabels[props.metric]}参考数据，只显示实测点` : ''
-  const top = (legendLines.length > 5 || (props.compareWith && props.compareWith !== props.standard) ? 78 : 58) + (subtext && legendLines.length ? 20 : 0)
+  const top = 38 + Math.max(1, legendRows(legendLines, chart.getWidth())) * 20 + (subtext && legendLines.length ? 20 : 0)
   chart.setOption({
     animation: false,
     backgroundColor: 'transparent',
@@ -150,7 +157,7 @@ onMounted(() => {
   // 报告/打印用 SVG：矢量输出，PDF 中放大不发虚
   chart = echarts.init(root.value!, undefined, { renderer: props.renderer })
   chart.on('click', event => { const data = event.data as { recordId?: string }; if (data?.recordId) emit('select', data.recordId) })
-  observer = new ResizeObserver(() => chart?.resize()); observer.observe(root.value!)
+  observer = new ResizeObserver(() => { chart?.resize(); draw() }); observer.observe(root.value!)
   draw()
 })
 watch(() => [props.series, props.metric, props.dark, props.standard, props.compareWith, props.lineMode, props.showProjection, props.projectionMonths, props.target, props.unitPrefs, props.today, zoom.value], draw, { deep: true })
