@@ -1,0 +1,120 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as echarts from 'echarts/core'
+import { LineChart, type LineSeriesOption } from 'echarts/charts'
+import { AriaComponent, GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+import { ageMonths, ageMonthsExact, ageText, METRIC_UNITS, unitFactor, unitOf, type UnitPrefs } from '../domain'
+import { getStandard, percentileZ, type LineMode, type StandardId } from '../standards'
+import { cnWfhCurve, cnWfhRange, jpObesityCurve, jpStandardWeight, obesityLines, wfhScore } from '../standards/wfh'
+import type { ChartSeries } from './GrowthChart.vue'
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, CanvasRenderer])
+
+const props = withDefaults(defineProps<{ series: ChartSeries[]; dark: boolean; standard: StandardId; lineMode?: LineMode; today: string; unitPrefs?: UnitPrefs }>(), { lineMode: 'percentile', unitPrefs: () => METRIC_UNITS })
+const emit = defineEmits<{ select: [id: string] }>()
+const root = ref<HTMLDivElement>()
+let chart: echarts.ECharts | undefined
+let observer: ResizeObserver | undefined
+const reference = computed(() => props.series[0]?.child)
+const nowMonths = computed(() => reference.value ? ageMonths(reference.value.birthDate, props.today) : 0)
+const note = ref('')
+
+const cnBands = {
+  percentile: [
+    { label: '3/97%', z: [percentileZ[3], percentileZ[97]], light: '#a50f2a', dark: '#f9a03f' },
+    { label: '10/90%', z: [percentileZ[10], percentileZ[90]], light: '#f8b062', dark: '#c4378f' },
+    { label: '25/75%', z: [percentileZ[25], percentileZ[75]], light: '#66bd63', dark: '#8a2be2' },
+    { label: '50%', z: [0], light: '#11693a', dark: '#5b5bff' },
+  ],
+  z: [
+    { label: 'Z = ±3', z: [-3, 3], light: '#a50f2a', dark: '#f9a03f' },
+    { label: 'Z = ±2', z: [-2, 2], light: '#e5533a', dark: '#e8685a' },
+    { label: 'Z = ±1', z: [-1, 1], light: '#66bd63', dark: '#8a2be2' },
+    { label: 'Z = 0', z: [0], light: '#11693a', dark: '#5b5bff' },
+  ],
+}
+const obesityColors: Record<number, [string, string]> = { [-20]: ['#a50f2a', '#f9a03f'], [-15]: ['#f8b062', '#c4378f'], 0: ['#11693a', '#5b5bff'], 15: ['#f8b062', '#c4378f'], 20: ['#e5533a', '#e8685a'], 30: ['#a50f2a', '#f9a03f'], 50: ['#6d0a1c', '#ffd27f'] }
+const childColors = { light: ['#111111', '#4d4d4d', '#1f4e9c', '#7a3e9d'], dark: ['#e0e0e0', '#a8a8a8', '#8fb4ff', '#d7a6f2'] }
+const childSymbols = ['circle', 'rect', 'triangle', 'diamond']
+
+function draw() {
+  if (!chart || !reference.value) return
+  const sex = reference.value.sex, kx = unitFactor('height', props.unitPrefs), ky = unitFactor('weight', props.unitPrefs)
+  const ink = props.dark ? '#e6e6ee' : '#1b1b1f', muted = props.dark ? '#b9b9c6' : '#45464f'
+  const series: LineSeriesOption[] = [], legend: string[] = []
+  const posture = nowMonths.value < 24 ? 'length' : 'height'
+  if (props.standard === 'cn') {
+    note.value = nowMonths.value >= 84 ? 'WS/T 423 身高别体重适用于7岁以下；超出范围时只显示实测点。' : `${posture === 'length' ? '0–2岁 身长别体重（附录A.5/A.6）' : '2–7岁 身高别体重（附录A.7/A.8）'}；每个记录按测量时的年龄选表评分。`
+    if (nowMonths.value < 84) for (const band of cnBands[props.lineMode]) {
+      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, lineStyle: { width: band.label.includes('50') || band.label.endsWith('0') ? 1.8 : 1.6 }, emphasis: { disabled: true }, tooltip: { show: false } })
+      legend.push(band.label)
+    }
+  } else {
+    const std = jpStandardWeight(sex, nowMonths.value, nowMonths.value < 72 ? 100 : 130)
+    const kind = nowMonths.value < 72 ? 'preschool' : 'school'
+    note.value = std ? (kind === 'preschool' ? '日本：幼児 性別身長別標準体重（1–6岁，身高70–120cm）的肥満度线。' : `日本：村田式 ${Math.floor(nowMonths.value / 12)}岁 年龄别身长别标准体重的肥満度线。`) : '日本肥満度适用于1岁–17岁6个月。'
+    if (std) for (const d of obesityLines[kind]) {
+      const label = d === 0 ? '标准体重' : `肥満度 ${d > 0 ? '+' : ''}${d}%`
+      series.push({ name: label, type: 'line', showSymbol: false, silent: true, smooth: true, data: jpObesityCurve(sex, nowMonths.value, d).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: obesityColors[d][props.dark ? 1 : 0], lineStyle: { width: d === 0 ? 1.8 : 1.6 }, emphasis: { disabled: true }, tooltip: { show: false } })
+      legend.push(label)
+    }
+  }
+  const palette = props.dark ? childColors.dark : childColors.light
+  const xs: number[] = []
+  props.series.forEach((s, i) => {
+    const stroke = palette[i % palette.length]
+    const points = [...s.records].sort((a, b) => a.date.localeCompare(b.date)).map(r => {
+      const sc = wfhScore(props.standard, s.child.sex, ageMonthsExact(s.child.birthDate, r.date), r.height, r.weight)
+      const rank = sc.kind === 'lms' ? (props.lineMode === 'percentile' ? `${sc.percentileLabel.replace(/^P/, '')} %` : `Z = ${sc.zLabel}`) : sc.kind === 'obesity' ? `肥満度 ${sc.percent >= 0 ? '+' : ''}${sc.percent.toFixed(1)}% · ${sc.label}` : sc.reason
+      xs.push(r.height * kx)
+      return { value: [Number((r.height * kx).toFixed(2)), Number((r.weight * ky).toFixed(2))], recordId: r.id, tip: `${s.child.name}\n${r.date}\n${ageText(s.child.birthDate, r.date)}\n${(r.height * kx).toFixed(1)} ${unitOf('height', props.unitPrefs)} · ${(r.weight * ky).toFixed(1)} ${unitOf('weight', props.unitPrefs)}\n${rank}` }
+    })
+    series.push({ name: s.child.name, type: 'line', data: points, color: stroke, symbol: childSymbols[i % childSymbols.length], symbolSize: 10, lineStyle: { color: stroke, width: 3 }, itemStyle: { color: stroke }, z: 5 })
+  })
+  // 横轴：围绕实测身高，缺数据时用表格范围
+  const [ta, tb] = props.standard === 'cn' ? cnWfhRange(posture) : nowMonths.value < 72 ? [70, 120] : [101, 180]
+  const min = xs.length ? Math.max(ta * kx, Math.floor(Math.min(...xs) - 10 * kx)) : ta * kx
+  const max = xs.length ? Math.min(tb * kx, Math.ceil(Math.max(...xs) + 15 * kx)) : tb * kx
+  chart.setOption({
+    animation: false, backgroundColor: 'transparent',
+    aria: { enabled: true, description: `${props.series.map(s => s.child.name).join('、')}的身高别体重，参考${getStandard(props.standard).name}。` },
+    title: { text: `${getStandard(props.standard).name}${props.standard === 'cn' ? '身高别体重' : '肥満度'}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 } },
+    legend: [
+      { top: 26, left: 'center', data: legend, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 10, textStyle: { color: ink, fontSize: 12 } },
+      { orient: 'vertical', top: 86, left: 66, data: props.series.map((s, i) => ({ name: s.child.name, icon: childSymbols[i % childSymbols.length] })), itemWidth: 10, itemHeight: 10, textStyle: { color: ink, fontSize: 13 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', padding: [4, 6] },
+    ],
+    grid: { left: 58, right: 18, top: 78, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5 },
+    tooltip: { trigger: 'item', renderMode: 'richText', backgroundColor: props.dark ? '#2b2b31' : '#f0eff4', borderWidth: 0, padding: [10, 14], textStyle: { color: props.dark ? '#e6e6ee' : '#3a3a40', fontSize: 13, lineHeight: 20 }, formatter: (p: unknown) => (p as { data: { tip?: string } }).data?.tip ?? '' },
+    xAxis: { type: 'value', min, max, name: `身高（${unitOf('height', props.unitPrefs)}）`, nameLocation: 'middle', nameGap: 26, nameTextStyle: { color: ink, fontSize: 13 }, axisLabel: { color: muted }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
+    yAxis: { type: 'value', scale: true, name: `体重（${unitOf('weight', props.unitPrefs)}）`, nameLocation: 'middle', nameGap: 38, nameTextStyle: { color: ink, fontSize: 13, fontWeight: 600 }, axisLabel: { color: muted }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
+    series,
+  }, true)
+}
+function saveImage(filename: string) {
+  if (!chart) return
+  const a = document.createElement('a'); a.href = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: props.dark ? '#121215' : '#fbf9fe' }); a.download = filename; a.click()
+}
+defineExpose({ saveImage })
+onMounted(() => {
+  chart = echarts.init(root.value!)
+  chart.on('click', event => { const data = event.data as { recordId?: string }; if (data?.recordId) emit('select', data.recordId) })
+  observer = new ResizeObserver(() => chart?.resize()); observer.observe(root.value!)
+  draw()
+})
+watch(() => [props.series, props.dark, props.standard, props.lineMode, props.today, props.unitPrefs], draw, { deep: true })
+onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
+</script>
+<template>
+  <div :class="['growth-chart-wrap', { dark }]">
+    <div ref="root" class="growth-chart" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的身高别体重图`"></div>
+    <p class="chart-footnote">{{ note }}</p>
+  </div>
+</template>
+<style scoped>
+.growth-chart-wrap { background: #fbf9fe; border-radius: 10px; padding: 14px 8px 10px; }
+.growth-chart-wrap.dark { background: #121215; }
+.growth-chart-wrap .growth-chart { height: 520px; }
+.chart-footnote { padding: 0 10px; }
+@media (max-width: 760px) { .growth-chart-wrap .growth-chart { height: 460px; } }
+@media print { .growth-chart-wrap { background: #fff; } .growth-chart-wrap .growth-chart { height: 380px; } }
+</style>

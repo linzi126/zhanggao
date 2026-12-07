@@ -2,27 +2,14 @@ import type { Metric, Sex } from '../types'
 import { normalCdf, percentileZ, valueFromLms, zFromLms, type Lms } from './lms'
 import { wst423 } from './cn-wst423'
 import { jspe2000 } from './jp-jspe2000'
+import { wst612 } from './cn-wst612'
 import type { Segment, StandardId, StandardPack } from './types'
 
 export type { Segment, StandardId, StandardPack } from './types'
 export { percentileZ } from './lms'
 
-/** 李辉等，中国0–18岁儿童青少年身高、体重、BMI标准化生长曲线（2009）。原文表格待录入并逐值核对。 */
-const lihui2009: Segment = {
-  id: 'cn-lihui-2009',
-  label: '李辉 2009',
-  title: '中国0~18岁儿童、青少年身高、体重的标准化生长曲线（李辉等，中华儿科杂志，2009）',
-  publisher: '首都儿科研究所等',
-  fromMonth: 84,
-  toMonth: 216,
-  status: 'pending',
-  lmsOrigin: 'derived',
-  note: '7–18岁段。原文表格尚未录入核对，暂不评分；不会用其他来源的数字替代。',
-  tables: {},
-}
-
 export const standards: StandardPack[] = [
-  { id: 'cn', name: '中国标准', summary: '0–7岁 WS/T 423-2022；7–18岁 李辉2009（核实中）', segments: [wst423, lihui2009] },
+  { id: 'cn', name: '中国标准', summary: '0–7岁 WS/T 423-2022；7–18岁 WS/T 612-2018（仅身高）', segments: [wst423, wst612] },
   { id: 'jp', name: '日本标准', summary: '0–17岁6个月 日本小儿内分泌学会・日本成长学会 2000年度数据', segments: [jspe2000] },
 ]
 
@@ -84,6 +71,7 @@ export function score(id: StandardId, sex: Sex, metric: Metric, ageMonths: numbe
   const empty = (reason: string): Score => ({ z: null, percentile: null, zLabel: '—', percentileLabel: '—', warning: false, segment, reason })
   if (!segment) return empty('超出该标准的适用年龄')
   if (segment.status !== 'ready') return empty(`${segment.label} 数据核实中，暂不评分`)
+  if (segment.onlyMetrics && !segment.onlyMetrics.includes(metric)) return empty(`${segment.label} 不含${metric === 'weight' ? '体重' : 'BMI'}，此年龄不评分`)
   const lms = lmsAt(segment, sex, metric, segment.completedMonths ? Math.floor(ageMonths + 1e-9) : ageMonths)
   if (!lms) return empty('该年龄没有此指标的标准数据')
   const z = zFromLms(value, lms)

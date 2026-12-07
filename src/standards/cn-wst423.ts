@@ -4,7 +4,7 @@ import { fitLms, percentileZ } from './lms'
 import type { LmsRow, Segment, TableKey } from './types'
 
 type Row = { month: number; values: number[] }
-const tables: Record<string, Row[]> = reference.tables
+const tables = reference.tables as unknown as Record<string, Row[]>
 const pZ = [3, 10, 25, 50, 75, 90, 97].map(p => percentileZ[p])
 const sdZ = [-3, -2, -1, 0, 1, 2, 3]
 

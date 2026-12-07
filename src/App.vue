@@ -11,6 +11,7 @@ import { reminderICS } from './reminder'
 import { adultHeight, DEFAULT_STANDARD, getStandard, isUsable, score, standards, targetHeight, valueAt, type LineMode, type StandardId } from './standards'
 import type { BackupData, Child, Measurement, MeasurementSource, Metric } from './types'
 const GrowthChart = defineAsyncComponent(() => import('./components/GrowthChart.vue'))
+const WeightHeightChart = defineAsyncComponent(() => import('./components/WeightHeightChart.vue'))
 type Tab = 'home' | 'trend' | 'entry' | 'settings'
 type Blank = number | ''
 const tabs = [{ id: 'home', label: '成长概览', symbol: '◫' }, { id: 'trend', label: '生长曲线', symbol: '⌁' }, { id: 'entry', label: '记录测量', symbol: '＋' }, { id: 'settings', label: '设置与备份', symbol: '⚙' }] as const
@@ -38,7 +39,7 @@ const fv = (m: Metric, v: number) => displayValue(m, v, unitPrefs.value), fn = (
 const busy = ref(false), message = ref(''), error = ref(''), saved = ref(false), highlighted = ref('')
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
 const trendChart = ref<{ saveImage: (filename: string) => void }>()
-const trendView = ref<'chart' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary')
+const trendView = ref<'chart' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
 const chartTabLabels: Record<Metric, string> = { weight: '体重', height: '身高', bmi: 'BMI' }
 /** 曲线页的标准视图：中国 / 日本 / 中日对比（对比时以设置中的标准为主，另一标准为虚线） */
 const standardView = computed<'cn' | 'jp' | 'both'>({ get: () => compareBoth.value ? 'both' : standardId.value, set: v => { compareBoth.value = v === 'both'; if (v !== 'both') standardId.value = v } })
@@ -196,7 +197,8 @@ async function readCsv(event: Event) {
   })
   input.value = ''
 }
-function saveChartImage() { if (selected.value) trendChart.value?.saveImage(`growup-${metric.value}-${today}.png`) }
+const wfhChart = ref<{ saveImage: (filename: string) => void }>()
+function saveChartImage() { if (!selected.value) return; if (wfhTab.value) wfhChart.value?.saveImage(`growup-weight-for-height-${today}.png`); else trendChart.value?.saveImage(`growup-${metric.value}-${today}.png`) }
 
 function loadDemo() {
   demo.value = true
@@ -291,10 +293,11 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
             <div class="segmented" aria-label="参考线类型"><button :class="{ active: lineMode === 'percentile' }" @click="lineMode = 'percentile'">百分位</button><button :class="{ active: lineMode === 'z' }" @click="lineMode = 'z'">Z值</button></div>
           </div>
           <template v-if="trendView === 'chart'">
-            <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ chartTabLabels[m] }}</button></nav>
+            <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in metrics" :key="m" :class="{ active: !wfhTab && metric === m }" @click="metric = m; wfhTab = false">{{ chartTabLabels[m] }}</button><button :class="{ active: wfhTab }" @click="wfhTab = true">身高别体重</button></nav>
             <section class="panel">
               <div class="chart-options no-print"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><label class="inline-select">生长预测 <select v-model="projectionMode" aria-label="生长预测"><option value="off">关</option><option value="12">未来12个月</option><option value="adult">至成年</option></select></label></div>
-              <GrowthChart ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :compare-with="compareWith" :line-mode="lineMode" :show-projection="showProjection" :unit-prefs="unitPrefs" :projection-months="projectionMonths" :target="metric === 'height' && projectionMode === 'adult' && finalHeight.target ? finalHeight.target : undefined" :today="today" @select="showRecord" />
+              <WeightHeightChart v-if="wfhTab" ref="wfhChart" :series="trendSeries" :dark="dark && !printing" :standard="standardId" :line-mode="lineMode" :unit-prefs="unitPrefs" :today="today" @select="showRecord" />
+              <GrowthChart v-else ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :compare-with="compareWith" :line-mode="lineMode" :show-projection="showProjection" :unit-prefs="unitPrefs" :projection-months="projectionMonths" :target="metric === 'height' && projectionMode === 'adult' && finalHeight.target ? finalHeight.target : undefined" :today="today" @select="showRecord" />
               <p v-if="!selectedRecords.length" class="chart-empty-note">还没有记录。添加测量后会出现在曲线上。</p>
               <p class="chart-footnote">点击实测点查看日期、年龄和百分位；用下方滑杆调整缩放。<template v-if="showProjection">灰色粗线“生长预测”按近12个月平均Z值沿标准曲线延伸，表示“如果保持现在的位置”，不是诊断。</template><template v-if="standardView === 'both'">实线为{{ standard.name }}，虚线为{{ getStandard(compareWith!).name }}。</template></p>
             </section>
@@ -317,7 +320,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
               <div v-else class="table-scroll"><table><caption class="sr-only">{{ selected.name }}的{{ metricLabels[tableTab] }}及标准分数</caption><thead><tr><th>测量日期</th><th>年龄</th><th>{{ metricLabels[tableTab] }}</th><th v-for="id in viewStandards" :key="id">{{ getStandard(id).name }}<br><small>百分位 · Z</small></th><th>提示</th><th class="no-print">操作</th></tr></thead><tbody><template v-for="record in [...selectedRecords].reverse()" :key="record.id"><tr :id="`record-${record.id}`" :class="{ highlighted: highlighted === record.id }" tabindex="0" @click="highlighted = highlighted === record.id ? '' : record.id" @keydown.enter="highlighted = highlighted === record.id ? '' : record.id"><td>{{ record.date }}<small>{{ record.source === 'clinic' ? '体检' : record.time }}</small></td><td>{{ ageText(selected.birthDate, record.date) }}</td><td><strong>{{ fn(tableTab, record[tableTab]) }}</strong> {{ uo(tableTab) }}</td><td v-for="id in viewStandards" :key="id">{{ scoreWith(record, tableTab, id).percentileLabel }}<small>Z {{ scoreWith(record, tableTab, id).zLabel }} · {{ scoreWith(record, tableTab, id).segment?.label ?? '—' }}</small></td><td><span :class="['score-pill', { caution: scoreWith(record, tableTab, standardId).warning }]">{{ scoreWith(record, tableTab, standardId).z === null ? scoreWith(record, tableTab, standardId).reason : scoreWith(record, tableTab, standardId).warning ? '建议规范复测' : '继续定期记录' }}</span></td><td class="no-print"><button class="text-button" @click.stop="highlighted = highlighted === record.id ? '' : record.id">详情</button></td></tr><tr v-if="highlighted === record.id"><td :colspan="5 + viewStandards.length" class="record-detail"><p>{{ record.source === 'home' ? '三次原始值' : '体检数值' }}：{{ record.trials.map(t => `${fv('height', t.height)} / ${fv('weight', t.weight)}`).join('；') }}</p><p>{{ record.source === 'home' ? '设备' : '机构/场合' }}：{{ record.device }} · {{ record.posture === 'length' ? '卧位身长' : '站立身高' }} · {{ record.time }}</p><p v-for="id in viewStandards" :key="id">{{ getStandard(id).name }}：{{ scoreWith(record, tableTab, id).segment?.title ?? '—' }} · {{ scoreWith(record, tableTab, id).tableRef ?? '' }}</p><p v-if="record.notes">备注：{{ record.notes }}</p><button v-if="!demo" class="text-button danger-text no-print" :disabled="busy" @click="deleteRecord(record)">删除此记录以更正（需先备份）</button></td></tr></template></tbody></table></div>
             </section>
           </template>
-          <section class="method-note"><h3>这些数字怎么来的？</h3><p>按孩子的生理性别和月龄，从所选标准取 L、M、S 三个参数，计算 Z = ((X/M)<sup>L</sup> − 1)/(L·S)，百分位 = Φ(Z)。中国标准 0–7 岁用 WS/T 423-2022（原文只公布百分位表和标准差表，本应用逐行拟合 LMS，与原表偏差 &lt; 0.08）；日本标准用日本小儿内分泌学会・日本成长学会 2000 年度数据，数值和算法取自学会公开的计算文件，按“已满月龄”计算，与日本体检常用工具一致。</p><p>身高/体重 Z&lt;−2 或 ≥+2、BMI Z&lt;−2 或 ≥+1 时提示规范复测；只作家庭关注提醒，不能诊断。两国标准来自不同人群，同一测量的百分位不同是正常的。</p></section>
+          <section class="method-note"><h3>这些数字怎么来的？</h3><p>按孩子的生理性别和月龄，从所选标准取 L、M、S 三个参数，计算 Z = ((X/M)<sup>L</sup> − 1)/(L·S)，百分位 = Φ(Z)。中国标准 0–7 岁用 WS/T 423-2022（原文只公布百分位表和标准差表，本应用逐行拟合 LMS，与原表偏差 &lt; 0.08），7–18 岁身高用 WS/T 612-2018（按周岁，正态分布；该标准不含体重和BMI）；日本标准用日本小儿内分泌学会・日本成长学会 2000 年度数据，数值和算法取自学会公开的计算文件，按“已满月龄”计算，与日本体检常用工具一致。</p><p>身高/体重 Z&lt;−2 或 ≥+2、BMI Z&lt;−2 或 ≥+1 时提示规范复测；只作家庭关注提醒，不能诊断。两国标准来自不同人群，同一测量的百分位不同是正常的。</p></section>
         </template>
 
         <template v-else-if="tab === 'entry' && selected">

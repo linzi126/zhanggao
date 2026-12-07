@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { cnWfhRows, jpStandardWeight, wfhScore } from '../src/standards/wfh'
 import { displayValue, toMetric } from '../src/domain'
 import { adultHeight, targetHeight } from '../src/standards'
 import { validateParentHeight } from '../src/domain'
 import reference from '../src/data/wst423-2022.json'
 import jp from '../src/data/jspe2000.json'
+import w612 from '../src/data/wst612-2018.json'
 import { jspeLms } from '../src/standards/jp-jspe2000'
 import { ageMonths, ageMonthsExact, makeMeasurement, median3, parseDate, rangeStart, validateAvatar, validateChild, velocity } from '../src/domain'
 import { decryptBackup, encryptBackup, sameData, validateBackup } from '../src/backup'
@@ -18,7 +20,9 @@ const child: Child = { id: 'a', name: '小禾', sex: 'boy', birthDate: '2023-06-
 const input = { date: '2026-06-15', time: '08:00', source: 'home' as const, device: 'height ruler + scale', posture: 'height' as const, trials: [{ height: 97.5, weight: 14.6 }, { height: 97.6, weight: 14.5 }, { height: 97.4, weight: 14.7 }], notes: '' }
 const data = (): BackupData => ({ schema: 2, exportedAt: '2026-12-07T00:00:00.000Z', revision: 2, children: [child], measurements: [makeMeasurement(child, input)] })
 type Row = { month: number; values: number[] }
-const tables = reference.tables as Record<string, Row[]>
+const allTables = reference.tables as unknown as Record<string, Row[]>
+// 年龄别表（体重、身长/身高、BMI）；身高别体重与头围另有测试
+const tables = Object.fromEntries(Object.entries(allTables).filter(([k]) => ['1', '2', '3', '4', '9', '10'].includes(k.split('.')[1]))) as Record<string, Row[]>
 
 describe('日期、中位数与记录', () => {
   it('中位数排序，不修改原输入', () => { const raw = [102, 100, 101]; expect(median3(raw)).toBe(101); expect(raw).toEqual([102, 100, 101]) })
@@ -77,9 +81,18 @@ describe('WS/T 423-2022 数据与反推 LMS', () => {
 })
 
 describe('标准包与分段', () => {
-  it('中国：0–7岁 WS/T 423 已启用；7–18岁 李辉2009 核实中不评分，也不用旧表外推', () => {
-    expect(segmentAt('cn', 46)!.id).toBe('cn-wst423-2022'); expect(segmentAt('cn', 100)!.id).toBe('cn-lihui-2009')
-    const s = score('cn', 'boy', 'height', 100, 125); expect(s.z).toBeNull(); expect(s.reason).toContain('核实中')
+  it('中国：0–7岁 WS/T 423；7–18岁 WS/T 612-2018 只评身高，体重/BMI 不评分', () => {
+    expect(segmentAt('cn', 46)!.id).toBe('cn-wst423-2022'); expect(segmentAt('cn', 100)!.id).toBe('cn-wst612-2018')
+    expect(score('cn', 'boy', 'weight', 100, 25).z).toBeNull(); expect(score('cn', 'boy', 'weight', 100, 25).reason).toContain('不含体重')
+    expect(score('cn', 'boy', 'height', 228, 170).z).toBeNull()
+  })
+  it('WS/T 612 原文附录A：按周岁查表，中位数 Z=0，界值 Z=±1/±2', () => {
+    for (const sex of ['boy', 'girl'] as const) for (const row of w612.tables[sex]) {
+      const age = row.age * 12 + 11.9
+      row.values.forEach((v, j) => expect(score('cn', sex, 'height', age, v).z!).toBeCloseTo(j - 2, 2))
+    }
+    expect(score('cn', 'boy', 'height', 7 * 12, 125.48).z).toBeCloseTo(0, 9); expect(score('cn', 'boy', 'height', 7 * 12 + 11.9, 125.48).z).toBeCloseTo(0, 9)
+    expect(w612.tables.boy.find(r => r.age === 18)!.values).toEqual([158.81, 165.12, 171.42, 177.73, 184.03])
   })
   it('日本：JSPE 2000 一段式已启用，适用至17岁6个月', () => {
     expect(getStandard('jp').segments).toHaveLength(1); expect(isUsable('jp')).toBe(true)
@@ -102,11 +115,11 @@ describe('标准包与分段', () => {
   it('日本 BMI LMS：女0月 L=0.7958 M=12.569 S=0.08897（学会文件缓存值）', () => {
     const lms = jspeLms('girl', 'bmi', 0)!; expect(lms.L).toBeCloseTo(0.795846301, 9); expect(lms.M).toBeCloseTo(12.56896799, 8); expect(lms.S).toBeCloseTo(0.08896935, 9)
   })
-  it('参考曲线在标准断档处为 null', () => { const pts = curve('cn', 'boy', 'height', 0, 80, 90); expect(pts.find(p => p[0] === 82)![1]).not.toBeNull(); expect(pts.find(p => p[0] === 86)![1]).toBeNull() })
+  it('参考曲线在标准不覆盖处为 null（中国体重7岁后、身高19岁后）', () => { const w = curve('cn', 'boy', 'weight', 0, 80, 90); expect(w.find(p => p[0] === 82)![1]).not.toBeNull(); expect(w.find(p => p[0] === 86)![1]).toBeNull(); expect(curve('cn', 'boy', 'height', 0, 226, 230).find(p => p[0] === 229)![1]).toBeNull() })
   it('延续参考：沿近12个月平均Z延伸，不跨入核实中的年龄段', () => {
     const z = 0.5, pts = [40, 43, 46].map(age => ({ age, value: valueFromLms(z, lmsAt(wst423, 'boy', 'height', age)!)! }))
     const p = projection('cn', 'boy', 'height', pts)!; expect(p.z).toBeCloseTo(0.5, 6); expect(p.points.at(-1)!.age).toBeCloseTo(58, 6)
-    expect(projection('cn', 'boy', 'height', [{ age: 80, value: 120 }])!.points.at(-1)!.age).toBeLessThan(84)
+    expect(projection('cn', 'boy', 'weight', [{ age: 80, value: 22 }])!.points.at(-1)!.age).toBeLessThan(84)
   })
 })
 
@@ -151,11 +164,11 @@ describe('成年身高与遗传靶身高', () => {
     expect(targetHeight('cn', 'boy', 170, 160).high).toBe(180)
   })
   it('父母身高可空；填写须在120–220cm', () => { expect(validateParentHeight(undefined)).toBeUndefined(); expect(validateParentHeight(172.34)).toBe(172.3); expect(() => validateParentHeight(90)).toThrow() })
-  it('日本标准：按近12个月平均Z延伸到17岁6个月；中国标准在李辉段启用前说明原因', () => {
+  it('成年身高：日本延伸到17岁6个月；中国经 WS/T 612 延伸到18岁', () => {
     const z = 0.5, pts = [40, 43, 46].map(age => ({ age, value: valueAt('jp', 'boy', 'height', age, z)! }))
     const est = adultHeight('jp', 'boy', pts)
     expect(est.ok).toBe(true); if (est.ok) { expect(est.z).toBeCloseTo(0.5, 2); expect(est.atMonths).toBe(210) }
-    const cn = adultHeight('cn', 'boy', pts); expect(cn.ok).toBe(false); if (!cn.ok) expect(cn.reason).toContain('核实中')
+    const cn = adultHeight('cn', 'boy', pts); expect(cn.ok).toBe(true); if (cn.ok) { expect(cn.atMonths).toBe(227); expect(cn.value).toBeCloseTo(171.42 + cn.z * (184.03 - 158.81) / 4, 1) }
   })
 })
 
@@ -165,5 +178,29 @@ describe('显示单位', () => {
     expect(displayValue('height', 100, imp)).toBe('39.4 in'); expect(displayValue('weight', 15, imp)).toBe('33.1 lb'); expect(displayValue('bmi', 15.4321, imp)).toBe('15.43')
     expect(toMetric('height', 39.37, imp)).toBe(100); expect(toMetric('weight', 33.07, imp)).toBe(15)
     expect(displayValue('height', 100, { height: 'cm', weight: 'lb' })).toBe('100.0 cm')
+  })
+})
+
+describe('身高别体重', () => {
+  it('WS/T 423 A.5–A.8/B.5–B.8：每个整厘米行拟合残差 < 0.08', () => {
+    for (const sex of ['boy', 'girl'] as const) for (const posture of ['length', 'height'] as const) {
+      const rows = cnWfhRows(sex, posture); expect(rows).toHaveLength(56)
+      const n = (posture === 'length' ? 5 : 7) + (sex === 'girl' ? 1 : 0)
+      for (const [k, row] of (allTables[`A.${n}`] as unknown as { x: number; values: number[] }[]).entries()) {
+        const lms = rows[k].lms
+        for (const [j, p] of [3, 10, 25, 50, 75, 90, 97].entries()) expect(Math.abs(valueFromLms(percentileZ[p], lms)! - row.values[j])).toBeLessThan(0.08)
+      }
+    }
+  })
+  it('中国：2岁起用身高别体重；P50 时百分位≈50', () => {
+    const row = (allTables['A.7'] as unknown as { x: number; values: number[] }[]).find(r => r.x === 100)!
+    const s = wfhScore('cn', 'boy', 46, 100, row.values[3]); expect(s.kind).toBe('lms'); if (s.kind === 'lms') expect(Math.abs(s.z)).toBeLessThan(0.05)
+    expect(wfhScore('cn', 'boy', 90, 120, 22).kind).toBe('none')
+  })
+  it('日本肥満度：幼児二次式与村田式（学会计算文件系数）', () => {
+    expect(jpStandardWeight('boy', 46, 100)!.weight).toBeCloseTo(0.00206 * 10000 - 11.66 + 6.5273, 9)
+    expect(jpStandardWeight('boy', 84, 120)!.weight).toBeCloseTo(0.513 * 120 - 38.878, 9)
+    const s = wfhScore('jp', 'boy', 46, 100, jpStandardWeight('boy', 46, 100)!.weight * 1.2); expect(s.kind).toBe('obesity'); if (s.kind === 'obesity') { expect(s.percent).toBeCloseTo(20, 9); expect(s.label).toContain('やや太りすぎ') }
+    expect(wfhScore('jp', 'boy', 6, 65, 7).kind).toBe('none')
   })
 })

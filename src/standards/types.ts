@@ -29,6 +29,8 @@ export interface Segment {
   lms?: (sex: Sex, metric: Metric, ageMonths: number) => Lms | null
   /** 评分按“已满月龄”（整数）计算，与原文计算工具一致；画曲线仍用连续月龄 */
   completedMonths?: boolean
+  /** 该段只包含这些指标；其余指标显示“该标准不含此指标” */
+  onlyMetrics?: Metric[]
 }
 
 export interface StandardPack {
