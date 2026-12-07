@@ -56,7 +56,7 @@ const sources = computed(() => ids.value.flatMap(id => getStandard(id).segments.
     <header class="report-head">
       <img v-if="child.avatar" :src="child.avatar" alt="" class="report-avatar">
       <div>
-        <p class="report-kicker">小树生长 · 成长报告</p>
+        <p class="report-kicker">佐佐佑佑长高记 · 成长报告</p>
         <h1>{{ child.name }}</h1>
         <p>{{ sexText }} · {{ child.birthDate }} 出生 · 报告日 {{ today }}（{{ ageAt(today) }}）</p>
         <p>参考标准：{{ ids.map(id => getStandard(id).name).join(' ＋ ') }} · {{ lineMode === 'percentile' ? '百分位' : 'Z 值' }} · 共 {{ records.length }} 条记录</p>

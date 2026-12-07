@@ -54,3 +54,10 @@ html.report-mode #app{display:none}
 html.report-mode body{background:#fff}
 .report-root{padding:16px 0}
 @media print{.report-root{padding:0}}
+/* 页面背景图：铺满、固定、不重复（覆盖 bread-hero.css 中的半透明平铺版本） */
+html[data-skin="bread-hero"]:not([data-theme="dark"]) body .main-shell::before{display:none}
+html[data-skin="bread-hero"]:not([data-theme="dark"]) body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(#fffdf640,#fffdf640),url("/bread-family.webp") center/cover no-repeat}
+html[data-skin="bread-hero"]:not([data-theme="dark"]) body{background:transparent}
+@media print{html body::before{display:none!important}}
+
+.brand>span{white-space:nowrap;font-size:18px;letter-spacing:0}
