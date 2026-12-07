@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
-import { LineChart, type LineSeriesOption } from 'echarts/charts'
+import { CustomChart, LineChart, type LineSeriesOption } from 'echarts/charts'
 import { GridComponent, LegendComponent, MarkPointComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonths, ageMonthsExact, ageText, METRIC_UNITS, unitFactor, unitOf, type UnitPrefs } from '../domain'
 import { getStandard, percentileZ, type LineMode, type StandardId } from '../standards'
 import { cnWfhCurve, cnWfhRange, jpObesityCurve, jpStandardWeight, obesityLines, wfhScore } from '../standards/wfh'
 import type { ChartSeries } from './GrowthChart.vue'
-import { badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag } from './chartKit'
-echarts.use([LineChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, CanvasRenderer, SVGRenderer])
+import { badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag, zoneSeries } from './chartKit'
+echarts.use([LineChart, CustomChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, CanvasRenderer, SVGRenderer])
 
 const props = withDefaults(defineProps<{ series: ChartSeries[]; dark: boolean; standard: StandardId; lineMode?: LineMode; today: string; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', lineMode: 'percentile', unitPrefs: () => METRIC_UNITS })
 const emit = defineEmits<{ select: [id: string] }>()
@@ -58,8 +58,8 @@ const lineKey = computed(() => {
     const [edge, mid, avg] = cnBands.percentile
     return [
       { color: pick(avg), text: '平均水平：同身高孩子的平均体重（第50百分位）' },
-      { color: pick(mid), text: '中等范围：两条线之间体重“中等”（第25–75百分位）' },
-      { color: pick(edge), text: '正常上下限：两条线之间都算正常；高于上线偏胖，低于下线偏瘦（第3、97百分位）' },
+      { color: pick(mid), text: '中等范围：颜色较深的绿色区域，体重“中等”（第25–75百分位）' },
+      { color: pick(edge), text: '正常上下限：两条红线包住的整片浅绿区域都算正常；高于上线偏胖，低于下线偏瘦（第3、97百分位）' },
     ]
   }
   const [far, edge, near, avg] = cnBands.z
@@ -87,6 +87,8 @@ function draw() {
   if (props.standard === 'cn') {
     note.value = nowMonths.value >= 84 ? 'WS/T 423 身高别体重适用于7岁以下；超出范围时只显示实测点。' : `${posture === 'length' ? '0–2岁 身长别体重（附录A.5/A.6）' : '2–7岁 身高别体重（附录A.7/A.8）'}；每个记录按测量时的年龄选表评分。`
     if (nowMonths.value < 84) for (const band of cnBands[props.lineMode]) {
+      const depth = band.label.startsWith('正常上下限') ? 0.1 : band.label === '中等范围' || band.label === '±1个标准差' ? 0.14 : 0
+      if (depth && band.z.length === 2) { const zone = zoneSeries(cnWfhCurve(sex, posture, band.z[0]).map(([x, y]) => [x * kx, y * ky]), cnWfhCurve(sex, posture, band.z[1]).map(([x, y]) => [x * kx, y * ky]), props.dark ? '#7bd389' : '#66bd63', depth); if (zone) series.unshift(zone as never) }
       for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, endLabel: endTag(band.label, z, props.dark ? band.dark : band.light, props.dark), lineStyle: { width: band.label === '平均水平' ? 2 : 1.6 }, emphasis: { disabled: true } })
       legend.push(band.label)
     }
@@ -94,6 +96,10 @@ function draw() {
     const std = jpStandardWeight(sex, nowMonths.value, nowMonths.value < 72 ? 100 : 130)
     const kind = nowMonths.value < 72 ? 'preschool' : 'school'
     note.value = std ? (kind === 'preschool' ? '日本：幼児 性別身長別標準体重（1–6岁，身高70–120cm）的肥満度线。' : `日本：村田式 ${Math.floor(nowMonths.value / 12)}岁 年龄别身长别标准体重的肥満度线。`) : '日本肥満度适用于1岁–17岁6个月。'
+    // 体型正常的区间（幼児 ±15%，学童 ±20%）涂浅绿
+    const normal = kind === 'preschool' ? 15 : 20
+    const zone = std ? zoneSeries(jpObesityCurve(sex, nowMonths.value, -normal).map(([x, y]) => [x * kx, y * ky]), jpObesityCurve(sex, nowMonths.value, normal).map(([x, y]) => [x * kx, y * ky]), props.dark ? '#7bd389' : '#66bd63', 0.12) : undefined
+    if (zone) series.push(zone as never)
     if (std) for (const d of obesityLines[kind]) {
       const label = d === 0 ? '标准体重' : `${obesityName(kind, d)} ${d > 0 ? '+' : '−'}${Math.abs(d)}%`
       series.push({ name: label, type: 'line', showSymbol: false, silent: true, smooth: true, data: jpObesityCurve(sex, nowMonths.value, d).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: obesityColors[d][props.dark ? 1 : 0], lineStyle: { width: d === 0 ? 1.8 : 1.6 }, emphasis: { disabled: true } })

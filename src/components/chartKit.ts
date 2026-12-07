@@ -63,7 +63,7 @@ export function crosshairText(raw: unknown, head: (x: number) => string, unit: s
     if (!Array.isArray(v) || v[1] === null || v[1] === undefined || Math.abs(v[0] - x) > tol) continue
     const tip = (p.data as { tip?: string } | null)?.tip
     if (tip) { records.push(tip); continue }
-    if (childNames.includes(p.seriesName)) continue
+    if (childNames.includes(p.seriesName) || p.seriesName.startsWith('_')) continue
     refs.set(p.seriesName, [...(refs.get(p.seriesName) ?? []), v[1]])
   }
   const lines = [head(x)]
@@ -107,4 +107,20 @@ export function endTag(name: string, z: number, color: string, dark: boolean) {
   const text = name.startsWith('正常上下限') ? (z > 0 ? '正常上限' : '正常下限') : name === '平均水平' ? '平均' : ''
   if (!text) return undefined
   return { show: true, formatter: text, color, fontSize: 11, fontWeight: 600, align: 'right' as const, verticalAlign: (z < 0 ? 'top' : 'bottom') as 'top' | 'bottom', offset: [-6, z < 0 ? 4 : -4], backgroundColor: dark ? '#121215cc' : '#fbf9fecc', padding: [1, 3], borderRadius: 3 }
+}
+
+/**
+ * 把一对上下限之间涂上浅色（区带），一眼看出哪两条线是一对：
+ * 正常范围一层浅绿，中等范围再叠一层，越靠中间颜色越深。用 custom 系列画多边形，不参与提示框。
+ */
+type Pt = (number | null)[]
+export function zoneSeries(lo: Pt[], hi: Pt[], color: string, opacity: number) {
+  const n = Math.min(lo.length, hi.length), low: number[][] = [], high: number[][] = []
+  for (let i = 0; i < n; i++) if (lo[i][1] !== null && hi[i][1] !== null) { low.push([lo[i][0]!, lo[i][1]!]); high.push([hi[i][0]!, hi[i][1]!]) }
+  if (low.length < 2) return undefined
+  const points = [...low, ...high.reverse()]
+  return {
+    name: '_zone', type: 'custom' as const, silent: true, clip: true, z: 0, tooltip: { show: false }, data: [low[0]],
+    renderItem: (_: unknown, api: { coord: (p: number[]) => number[] }) => ({ type: 'polygon', shape: { points: points.map(p => api.coord(p)) }, style: { fill: color, opacity } }),
+  }
 }

@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
-import { LineChart, type LineSeriesOption } from 'echarts/charts'
+import { CustomChart, LineChart, type LineSeriesOption } from 'echarts/charts'
 import { GridComponent, LegendComponent, MarkPointComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonthsExact, ageText, METRIC_UNITS, metricLabels, unitFactor, unitOf, valueOf, type UnitPrefs } from '../domain'
 import { curve, getStandard, projection, score, type LineMode, type StandardId } from '../standards'
 import type { Child, Measurement, Metric } from '../types'
-import { ageLabel, badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag } from './chartKit'
-echarts.use([LineChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
+import { ageLabel, badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag, zoneSeries } from './chartKit'
+echarts.use([LineChart, CustomChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
 const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean; compareWith?: StandardId; projectionMonths?: number; target?: { low: number; mid: number; high: number }; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', projectionMonths: 12, unitPrefs: () => METRIC_UNITS, lineMode: 'percentile', showProjection: false, zoomable: true })
@@ -45,8 +45,8 @@ const lineKey = computed(() => {
     const [edge, mid, avg] = bands.percentile
     return [
       { color: pick(avg), text: '平均水平：正好排在中间（医学上叫第50百分位、中位数）' },
-      { color: pick(mid), text: '中等范围：两条线之间是“中等”，100个孩子里中间的那50个（第25–75百分位）' },
-      { color: pick(edge), text: '正常上下限：两条线之间都算正常；低于下线是“偏下”，高于上线是“偏上”（第3、97百分位）' },
+      { color: pick(mid), text: '中等范围：颜色较深的绿色区域是“中等”，100个孩子里中间的那50个（第25–75百分位）' },
+      { color: pick(edge), text: '正常上下限：两条红线包住的整片浅绿区域都算正常；低于下线是“偏下”，高于上线是“偏上”（第3、97百分位）' },
       ...both,
     ]
   }
@@ -54,7 +54,7 @@ const lineKey = computed(() => {
   return [
     { color: pick(avg), text: '平均水平：Z = 0' },
     { color: pick(near), text: '±1个标准差：约68%的孩子在这两条线之间' },
-    { color: pick(edge), text: '正常上下限（±2个标准差）：约95%的孩子在这两条线之间，线内都算正常' },
+    { color: pick(edge), text: '正常上下限（±2个标准差）：两条线包住的浅绿区域都算正常，约95%的孩子在这里' },
     { color: pick(far), text: '±3个标准差：明显偏离平均，建议咨询医生' },
     ...both,
   ]
@@ -128,10 +128,11 @@ function draw() {
   /** 画一条参考线；该标准在可见范围内没有此指标的数据（如日本标准的头围）时不画、不进图例 */
   const addLine = (id: StandardId, name: string, z: number, color: string, width: number, dashed = false) => {
     const data = curve(id, sex, props.metric, z, min, max).map(([age, v]) => [age / scale, v === null ? null : Number((v * k).toFixed(2))])
-    if (data.every(d => d[1] === null)) return
+    if (data.every(d => d[1] === null)) return undefined
     while (data.length && data[data.length - 1][1] === null) data.pop() // 末端标签要贴在最后一个有数值的点上
     series.push({ name, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true, data, color, endLabel: dashed ? undefined : endTag(name, z, color, props.dark), lineStyle: { width, type: dashed ? [7, 4] : 'solid' }, emphasis: { disabled: true }, z: 1 })
     if (!legendLines.includes(name)) legendLines.push(name)
+    return data
   }
   if (props.compareWith && props.compareWith !== props.standard) {
     // 中日对比：每个标准只画外侧线（P3/P97 或 ±2）和中位线，避免线太多看不清
@@ -144,12 +145,16 @@ function draw() {
     }
   } else {
     for (const band of bands[props.lineMode]) {
-      for (const z of band.z) addLine(props.standard, band.label, z, props.dark ? band.dark : band.light, band.width)
+      const lines = band.z.map(z => addLine(props.standard, band.label, z, props.dark ? band.dark : band.light, band.width))
+      // 一对线之间涂浅绿：正常范围一层，中等范围（或±1）再叠一层
+      const depth = band.label.startsWith('正常上下限') ? 0.1 : band.label === '中等范围' || band.label === '±1个标准差' ? 0.14 : 0
+      const zone = depth && lines[0] && lines[1] ? zoneSeries(lines[0], lines[1], props.dark ? '#7bd389' : '#66bd63', depth) : undefined
+      if (zone) series.unshift(zone as never)
     }
   }
   // 标准段切换处（如中国标准7岁）画细竖线
   const boundaries = pack.segments.slice(1).map(s => s.fromMonth).filter(m => m > min && m < max)
-  const firstReferenceLine = series[0]
+  const firstReferenceLine = series.find(x => x.type === 'line')
   if (boundaries.length && firstReferenceLine) firstReferenceLine.markLine = { silent: true, symbol: 'none', label: { formatter: '标准切换', color: muted, fontSize: 10, position: 'insideEndTop' }, lineStyle: { color: muted, type: 'dotted' }, data: boundaries.map(m => ({ xAxis: m / scale })) }
   const palette = props.dark ? childColors.dark : childColors.light
   const childLegend: { name: string; icon: string }[] = []
