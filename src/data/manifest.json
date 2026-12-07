@@ -1,0 +1,10 @@
+{
+  "file": "wst423-2022.json",
+  "sha256": "bbd6389dd1b247560e93391d3da60713adf37472ab36278b34e34b989c179ab3",
+  "standard": "WS/T 423-2022",
+  "algorithm": "cn-table-bands-v1",
+  "tables": 12,
+  "rows": 528,
+  "source": "https://www.nhc.gov.cn/cms-search/downFiles/e38068f0a62d4a1eb1bd451414444ec1.pdf",
+  "retrieved": "2026-12-07"
+}

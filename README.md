@@ -1,0 +1,73 @@
+# 小树生长 · GrowUp ZZZ
+
+给家里两个孩子的生长手账。Vue 3 + TypeScript + Vite + ECharts + Dexie/IndexedDB，纯前端 PWA，无账号、后端、云数据库、追踪统计或大模型。儿童数据仅保存在当前浏览器；发布到 GitHub 的只有代码和公开标准表。
+
+## 本地运行
+
+需要 Node.js 22.18+（建议24 LTS）及 npm。首次安装依赖需要网络：
+
+```powershell
+npm install
+npm run dev
+```
+
+打开终端显示的 http://127.0.0.1:5173/ 。开发模式不注册离线缓存；验收离线功能应运行生产构建：
+
+```powershell
+npm test
+npm run build
+npm run preview
+```
+
+浏览器打开 http://127.0.0.1:4173/ ，等待“已可离线”，刷新以让 Service Worker 接管后再断网重开。localhost/127.0.0.1 是安全上下文特例；局域网普通 HTTP 不具备完整 PWA / Web Crypto 能力。正式部署必须 HTTPS。
+
+## 功能
+
+- 两个独立孩子档案：昵称、生理性别、出生日期。首版建档范围0至未满7周岁。
+- 每孩每月一次测量，保存同次三组身高/体重读数，各自取中位数，再计算 BMI。保留日期、时间、设备、体位和备注。
+- WS/T 423—2022 官方表：按性别、整月龄和指标自动选择，12张表共528行。百分位和Z-score分别分段估算，始终标明“≈”，越界不外推。详见 [STANDARDS.md](STANDARDS.md)。
+- 仪表盘、趋势详情与记录明细；3月/6月/1年/全部；按月龄叠加双孩、缩放、点选明细；自动/浅色/深色。
+- IndexedDB持久化、PWA预缓存；可申请持久化存储，不能保证浏览器不清理数据。
+- AES-256-GCM 加密备份、PBKDF2-SHA256 310,000次派生；选回文件解密验证才标记完成；覆盖前强制验证现有数据的备份；事务原子恢复。
+- 浏览器打印/另存为PDF（包括当前图表和数据表）；导出12次月度ICS日历提醒，不需要网页后台运行。
+
+首屏“先看看示例”使用虚构记录，仅在内存中展示，不写入真实数据库。退出即可返回真实档案。
+
+## 验证命令
+
+```powershell
+npm run test:core    # 无第三方依赖：计算、标准、备份密码学、ICS
+npm run test:db      # Vitest + fake-indexeddb：事务、存储、备份门槛、恢复
+npx playwright install chromium
+npm run test:e2e     # 生产构建：离线重开/录入/下载验证/新浏览器恢复
+```
+
+`npm run test:core` 使用 Node 自带 TypeScript 类型擦除生成临时运行模块，不是前端生产编译的替代品。完整验收还须通过 TypeScript、Vite、浏览器及真机检查。
+
+## 数据安全与边界
+
+本地 IndexedDB 未额外加密。备份文件加密但口令无法找回，请独立保存。每次写入后要导出并验证最新备份，下一次测量前强制检查；仅发起下载不算完成。备份至少另存到一个独立设备。PWA安装、持久化授权不能代替备份。标准/算法版本不支持的备份会拒绝导入，不静默改算。
+
+每孩当月只保留一条测量，重复录入会拒绝覆盖。更正：先验证包含原记录的备份，打开历史详情删除错误记录，备份删除后的状态，再录入正确数据；未来可升级带审计轨迹的原位更正。
+
+家庭预警不是诊断。三次读数质控阈值是本应用规则，不宣称为国家标准。没有早产校正、疾病/特殊人群标准、成年身高预测。任何持续异常请带规范测量记录咨询专业人员。
+
+## GitHub / HTTPS 静态托管（本轮尚不发布）
+
+依用户要求先本地开发，最后再推送。建议公开仓库 `growupZZZ`，不要上传任何家庭备份、真实儿童资料或测试报告中的真实数据。
+
+GitHub Pages项目路径需使用 `BASE_PATH=/growupZZZ/` 构建；例如 PowerShell：
+
+```powershell
+$env:BASE_PATH = '/growupZZZ/'
+npm run build
+Remove-Item Env:BASE_PATH
+```
+
+`dist/` 可部署到任意HTTPS静态站点。提供手动触发的 [.github/workflows/pages.yml](.github/workflows/pages.yml)，仓库设置 Pages 来源为 GitHub Actions 后才能部署。CI在锁文件存在时使用 `npm ci`，否则首次用 `npm install`；成功安装后应提交 `package-lock.json` 并固定依赖。
+
+## 文档
+
+[PRODUCT.md](PRODUCT.md) · [ROADMAP.md](ROADMAP.md) · [WIREFRAMES.md](WIREFRAMES.md) · [ACCEPTANCE.md](ACCEPTANCE.md) · [STANDARDS.md](STANDARDS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
+
+本项目参考 Child Growth Tracker 的功能组织，图形、界面与代码独立实现；不复用其素材、数据库或LMS参数。
