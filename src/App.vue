@@ -1,46 +1,97 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { liveQuery } from 'dexie'
 import { registerSW } from 'virtual:pwa-register'
-import { addChild, db, exportData, removeMeasurement, restoreBackup, saveMeasurement, state, verifyBackup } from './db'
+import { addChild, db, exportData, removeMeasurement, restoreBackup, saveMeasurements, state, updateChild, verifyBackup } from './db'
 import { decryptBackup, download, encryptBackup } from './backup'
-import { ageMonths, ALGORITHM, localDate, makeMeasurement, median3, metricLabels, metrics, rangeStart, SOURCE, STANDARD, units } from './domain'
+import { ageMonthsExact, ageText, localDate, makeMeasurement, median3, metricLabels, metrics, postureFor, rangeStart, units, velocity } from './domain'
+import { makeAvatar } from './avatar'
 import { reminderICS } from './reminder'
-import type { BackupData, Child, Measurement, Metric } from './types'
+import { DEFAULT_STANDARD, getStandard, isUsable, score, standards, type LineMode, type StandardId } from './standards'
+import type { BackupData, Child, Measurement, MeasurementSource, Metric } from './types'
 const GrowthChart = defineAsyncComponent(() => import('./components/GrowthChart.vue'))
 type Tab = 'home' | 'trend' | 'entry' | 'settings'
+type Blank = number | ''
 const tabs = [{ id: 'home', label: '成长概览', symbol: '◫' }, { id: 'trend', label: '生长曲线', symbol: '⌁' }, { id: 'entry', label: '记录测量', symbol: '＋' }, { id: 'settings', label: '设置与备份', symbol: '⚙' }] as const
 const iconUrl = `${import.meta.env.BASE_URL}icon.svg`
 const printing = ref(false)
 async function printReport() { printing.value = true; await nextTick(); requestAnimationFrame(() => window.print()) }
 function finishPrint() { printing.value = false }
+
+// ---------- 基础状态 ----------
 const tab = ref<Tab>('home'), ready = ref(false), databaseError = ref('')
 const children = ref<Child[]>([]), records = ref<Measurement[]>([]), revision = ref(0), verified = ref(-1)
-const selectedId = ref(''), metric = ref<Metric>('height'), range = ref(6), comparison = ref(false), demo = ref(false)
+const selectedId = ref(''), metric = ref<Metric>('height'), range = ref(6), comparison = ref(true), demo = ref(false)
+const lineMode = ref<LineMode>('percentile'), showProjection = ref(false)
 const today = localDate(), online = ref(navigator.onLine), offlineReady = ref(false), updateAvailable = ref(false)
-function storedTheme() { try { return localStorage.getItem('growup-theme') || 'system' } catch { return 'system' } }
-const theme = ref(storedTheme()), systemDark = matchMedia('(prefers-color-scheme: dark)')
+function stored(key: string, fallback: string) { try { return localStorage.getItem(key) || fallback } catch { return fallback } }
+function store(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* 浏览器存储不可用时由数据库错误提示处理 */ } }
+const theme = ref(stored('growup-theme', 'system')), systemDark = matchMedia('(prefers-color-scheme: dark)')
 const isSystemDark = ref(systemDark.matches), dark = computed(() => theme.value === 'dark' || (theme.value === 'system' && isSystemDark.value))
+const savedStandard = stored('growup-standard', DEFAULT_STANDARD) as StandardId
+const standardId = ref<StandardId>(standards.some(s => s.id === savedStandard) && isUsable(savedStandard) ? savedStandard : DEFAULT_STANDARD)
+const standard = computed(() => getStandard(standardId.value))
 const busy = ref(false), message = ref(''), error = ref(''), saved = ref(false), highlighted = ref('')
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
-const childForm = reactive({ name: '', sex: 'boy' as Child['sex'], birthDate: '' })
-const entry = reactive({ date: today, time: '08:00', device: '', posture: 'height' as Measurement['posture'], trials: [{ height: '' as number | '', weight: '' as number | '' }, { height: '' as number | '', weight: '' as number | '' }, { height: '' as number | '', weight: '' as number | '' }], notes: '' })
+const trendChart = ref<{ saveImage: (filename: string) => void }>()
+
+// ---------- 建档 / 编辑档案 ----------
+const childForm = reactive({ id: '', name: '', sex: 'boy' as Child['sex'], birthDate: '', avatar: '' })
+const editing = computed(() => !!childForm.id)
+
+// ---------- 录入（支持多孩同次测量） ----------
+const blankTrials = (n: number) => Array.from({ length: n }, () => ({ height: '' as Blank, weight: '' as Blank }))
+const entry = reactive({ date: today, time: '08:00', source: 'home' as MeasurementSource, device: '', notes: '' })
+const entryKids = reactive<Record<string, { include: boolean; trials: { height: Blank; weight: Blank }[] }>>({})
+const trialCount = computed(() => entry.source === 'home' ? 3 : 1)
 const conditions = ref(false), password = ref(''), passwordConfirm = ref(''), pendingBackup = ref<BackupData>(), replaceText = ref(''), fileInput = ref<HTMLInputElement>(), fileName = ref('')
 const storageState = ref('尚未申请'), reminderDate = ref(today), reminderTime = ref('08:00')
+
 const selected = computed(() => children.value.find(c => c.id === selectedId.value) || children.value[0])
-const selectedRecords = computed(() => records.value.filter(r => r.childId === selected.value?.id).sort((a, b) => a.date.localeCompare(b.date)))
+const recordsOf = (child?: Child) => records.value.filter(r => r.childId === child?.id).sort((a, b) => a.date.localeCompare(b.date))
+const selectedRecords = computed(() => recordsOf(selected.value))
 const latest = computed(() => selectedRecords.value.at(-1))
-const visibleRecords = computed(() => selectedRecords.value.filter(r => !range.value || r.date >= rangeStart(today, range.value)))
-const other = computed(() => children.value.find(c => c.id !== selected.value?.id))
-const otherRecords = computed(() => records.value.filter(r => r.childId === other.value?.id && (!range.value || r.date >= rangeStart(today, range.value))))
+const inRange = (r: Measurement) => !range.value || r.date >= rangeStart(today, range.value)
+const visibleRecords = computed(() => selectedRecords.value.filter(inRange))
+const others = computed(() => children.value.filter(c => c.id !== selected.value?.id))
+const trendSeries = computed(() => selected.value ? [{ child: selected.value, records: visibleRecords.value }, ...(comparison.value ? others.value.map(child => ({ child, records: recordsOf(child).filter(inRange) })) : [])] : [])
+const homeSeries = computed(() => selected.value ? [{ child: selected.value, records: selectedRecords.value.filter(r => r.date >= rangeStart(today, 6)) }] : [])
 const needsBackup = computed(() => revision.value !== verified.value && children.value.length > 0)
 const entryBlocked = computed(() => !demo.value && records.value.length > 0 && needsBackup.value)
-const entryMonths = computed(() => { try { return selected.value ? ageMonths(selected.value.birthDate, entry.date) : null } catch { return null } })
-const medians = computed(() => { try { if (entry.trials.some(t => t.height === '' || t.weight === '')) return null; const height = median3(entry.trials.map(t => Number(t.height))), weight = median3(entry.trials.map(t => Number(t.weight))); return { height, weight, bmi: weight / (height / 100) ** 2 } } catch { return null } })
+const entryChildren = computed(() => children.value.filter(c => entryKids[c.id]?.include))
 const pageTitle = computed(() => tabs.find(t => t.id === tab.value)?.label)
 const prettyDate = computed(() => new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(new Date()))
-function ageLabel(child: Child) { try { const m = ageMonths(child.birthDate, today); return `${Math.floor(m / 12)}岁${m % 12}个月` } catch { return '日期待核对' } }
-function latestFor(child: Child) { return [...records.value].reverse().find(r => r.childId === child.id) }
+
+function scoreOf(record: Measurement, m: Metric) {
+  const child = children.value.find(c => c.id === record.childId)
+  if (!child) return score(standardId.value, 'boy', m, -1, 1)
+  return score(standardId.value, child.sex, m, ageMonthsExact(child.birthDate, record.date), record[m])
+}
+function ageLabel(child: Child) { try { return ageText(child.birthDate, today) } catch { return '日期待核对' } }
+function latestFor(child: Child) { return recordsOf(child).at(-1) }
+function postureLabel(child: Child) { try { return postureFor(child.birthDate, entry.date) === 'length' ? '卧位身长' : '站立身高' } catch { return '—' } }
+function medianFor(id: string) {
+  const kid = entryKids[id]
+  if (!kid || kid.trials.some(t => t.height === '' || t.weight === '')) return null
+  try {
+    const hs = kid.trials.map(t => Number(t.height)), ws = kid.trials.map(t => Number(t.weight))
+    const height = hs.length === 3 ? median3(hs) : hs[0], weight = ws.length === 3 ? median3(ws) : ws[0]
+    return { height, weight, bmi: weight / (height / 100) ** 2 }
+  } catch { return null }
+}
+
+/** 兄弟/姐妹对比卡：每个孩子最新记录、当前标准下的身高百分位和近一年生长速度 */
+const familyCompare = computed(() => children.value.map(child => {
+  const rs = recordsOf(child), last = rs.at(-1)
+  return { child, last, height: last ? scoreOf(last, 'height') : undefined, weight: last ? scoreOf(last, 'weight') : undefined, speed: velocity(rs, 'height') }
+}).filter(row => row.last))
+const pairDiff = computed(() => {
+  const [a, b] = familyCompare.value
+  if (familyCompare.value.length !== 2 || !a.last || !b.last || a.last.date !== b.last.date) return null
+  return { height: a.last.height - b.last.height, weight: a.last.weight - b.last.weight, a: a.child.name, b: b.child.name, date: a.last.date }
+})
+function signed(v: number, digits = 1) { return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v).toFixed(digits)}` }
+
 function navigate(value: Tab) { tab.value = value; error.value = ''; saved.value = false; location.hash = value }
 function readHash() { const hash = location.hash.slice(1); if (tabs.some(t => t.id === hash)) tab.value = hash as Tab }
 async function run(action: () => Promise<void>) {
@@ -49,30 +100,75 @@ async function run(action: () => Promise<void>) {
   try { await action() } catch (e) { error.value = e instanceof Error ? e.message : '操作未完成，请重试；原有记录仍保留' } finally { busy.value = false }
 }
 async function refresh() { const s = await state(); children.value = s.children; records.value = s.measurements; revision.value = s.revision; verified.value = s.verified; if (!children.value.some(c => c.id === selectedId.value)) selectedId.value = children.value[0]?.id || ''; ready.value = true }
-function openChildDialog() { if (demo.value) return; childDialog.value?.showModal() }
-async function createChild() { await run(async () => { const child: Child = { id: crypto.randomUUID(), name: childForm.name.trim(), sex: childForm.sex, birthDate: childForm.birthDate, createdAt: new Date().toISOString() }; await addChild(child); await refresh(); selectedId.value = child.id; childDialog.value?.close(); childForm.name = ''; childForm.birthDate = ''; message.value = '档案已保存在本机。可以为另一个孩子建档，或开始首次测量。' }) }
-async function submitMeasurement() { await run(async () => { if (demo.value) throw new Error('示例模式不会保存数据，请退出示例后建档'); if (!selected.value) throw new Error('请先创建孩子档案'); if (!conditions.value) throw new Error('请先确认同一设备、同时段和规范体位'); const record = makeMeasurement(selected.value, { ...entry, trials: entry.trials.map(t => ({ height: Number(t.height), weight: Number(t.weight) })) }); await saveMeasurement(record); await refresh(); saved.value = true; entry.trials = [{ height: '' as number | '', weight: '' as number | '' }, { height: '' as number | '', weight: '' as number | '' }, { height: '' as number | '', weight: '' as number | '' }]; conditions.value = false; message.value = '测量已保存。下一步：导出并验证加密备份。' }) }
+
+function openChildDialog(child?: Child) {
+  if (demo.value) return
+  Object.assign(childForm, child ? { id: child.id, name: child.name, sex: child.sex, birthDate: child.birthDate, avatar: child.avatar ?? '' } : { id: '', name: '', sex: 'boy', birthDate: '', avatar: '' })
+  error.value = ''
+  childDialog.value?.showModal()
+}
+async function pickAvatar(event: Event) {
+  const input = event.target as HTMLInputElement, file = input.files?.[0]
+  if (!file) return
+  try { childForm.avatar = await makeAvatar(file); error.value = '' } catch (e) { error.value = e instanceof Error ? e.message : '头像处理失败' }
+  input.value = ''
+}
+async function submitChild() {
+  await run(async () => {
+    const existing = children.value.find(c => c.id === childForm.id)
+    const child: Child = { id: childForm.id || crypto.randomUUID(), name: childForm.name.trim(), sex: childForm.sex, birthDate: childForm.birthDate, createdAt: existing?.createdAt ?? new Date().toISOString(), ...(childForm.avatar ? { avatar: childForm.avatar } : {}) }
+    if (existing) await updateChild(child); else await addChild(child)
+    await refresh(); selectedId.value = child.id; childDialog.value?.close()
+    message.value = existing ? '档案已更新。评分会按新的信息重新计算。' : '档案已保存在本机。可以继续为其他孩子建档，或开始首次测量。'
+  })
+}
+
+async function submitMeasurement() {
+  await run(async () => {
+    if (demo.value) throw new Error('示例模式不会保存数据，请退出示例后建档')
+    if (!entryChildren.value.length) throw new Error('请至少选择一个孩子')
+    if (entry.source === 'home' && !conditions.value) throw new Error('请先确认同一设备、同时段和规范体位')
+    const batch = entryChildren.value.map(child => {
+      const kid = entryKids[child.id]
+      try { return makeMeasurement(child, { ...entry, posture: postureFor(child.birthDate, entry.date), trials: kid.trials.map(t => ({ height: Number(t.height), weight: Number(t.weight) })) }) } catch (e) { throw new Error(`${child.name}：${e instanceof Error ? e.message : '数据无效'}`) }
+    })
+    await saveMeasurements(batch); await refresh(); saved.value = true
+    for (const child of entryChildren.value) entryKids[child.id].trials = blankTrials(trialCount.value)
+    conditions.value = false; entry.notes = ''
+    message.value = `已保存 ${batch.length} 个孩子的测量。下一步：导出并验证加密备份。`
+  })
+}
 async function exportBackup() { await run(async () => { if (demo.value) throw new Error('请退出示例后备份真实档案'); if (password.value !== passwordConfirm.value) throw new Error('两次口令不一致'); const data = await exportData(); const encrypted = await encryptBackup(data, password.value); download(encrypted, `growup-${today}-r${data.revision}.growup`); message.value = '已发起下载。请确认文件已保存，再选回该文件进行验证。尚未标记备份完成。' }) }
 async function readBackup(event: Event) { const input = event.target as HTMLInputElement; const file = input.files?.[0]; if (!file) return; await run(async () => { if (file.size > 10 * 1024 * 1024) throw new Error('备份不能超过10MB'); pendingBackup.value = undefined; const data = await decryptBackup(await file.text(), password.value); pendingBackup.value = data; fileName.value = file.name; replaceText.value = ''; restoreDialog.value?.showModal() }); input.value = '' }
 async function verifyCurrent() { await run(async () => { if (!pendingBackup.value) return; await verifyBackup(pendingBackup.value); restoreDialog.value?.close(); pendingBackup.value = undefined; password.value = ''; passwordConfirm.value = ''; await refresh(); message.value = '备份已解密核对，包含本机全部最新档案与记录。请将文件另存一份。' }) }
-async function replaceData() { await run(async () => { if (!pendingBackup.value || replaceText.value !== '替换') throw new Error('请输入“替换”确认覆盖本机数据'); await restoreBackup(pendingBackup.value); restoreDialog.value?.close(); pendingBackup.value = undefined; password.value = ''; passwordConfirm.value = ''; await refresh(); message.value = '已原子恢复全部数据；孩子档案、三次原始测量和标准版本已核对。' }) }
+async function replaceData() { await run(async () => { if (!pendingBackup.value || replaceText.value !== '替换') throw new Error('请输入“替换”确认覆盖本机数据'); await restoreBackup(pendingBackup.value); restoreDialog.value?.close(); pendingBackup.value = undefined; password.value = ''; passwordConfirm.value = ''; await refresh(); message.value = '已原子恢复全部数据；孩子档案和原始测量已核对，评分按当前标准重新计算。' }) }
 async function requestStorage() { await run(async () => { if (!navigator.storage?.persist) { storageState.value = '此浏览器不支持申请，仍须备份'; return } storageState.value = await navigator.storage.persist() ? '已获准持久化存储' : '浏览器未批准，仍可本地使用；请务必备份' }) }
 function reminder() { try { download(reminderICS(reminderDate.value, reminderTime.value), 'growup-monthly.ics', 'text/calendar;charset=utf-8'); message.value = '已导出12次月度日历事件，请导入系统日历并确认提醒。日期29–31日在缺少该日的月份可能跳过，建议选1–28日。' } catch (e) { error.value = String(e) } }
 async function deleteRecord(record: Measurement) { if (demo.value) return; if (!confirm(`确认删除 ${record.date} 的记录？请保留包含原记录的已验证备份。删除后可重新录入更正。`)) return; await run(async () => { await removeMeasurement(record.id); await refresh(); message.value = '记录已删除。请备份当前状态后，再录入更正。' }) }
-async function showRecord(id: string) { highlighted.value = id; await nextTick(); document.getElementById(`record-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
+async function showRecord(id: string) { const r = records.value.find(x => x.id === id); if (r && r.childId !== selected.value?.id) selectedId.value = r.childId; highlighted.value = id; await nextTick(); document.getElementById(`record-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
+function saveChartImage() { if (selected.value) trendChart.value?.saveImage(`growup-${metric.value}-${today}.png`) }
+
 function loadDemo() {
   demo.value = true
-  const birth = rangeStart(today, 42), birth2 = rangeStart(today, 39)
-  const demoChildren: Child[] = [{ id: 'demo-a', name: '小禾', sex: 'boy', birthDate: birth, createdAt: new Date().toISOString() }, { id: 'demo-b', name: '小芽', sex: 'girl', birthDate: birth2, createdAt: new Date().toISOString() }]
+  const birth = rangeStart(today, 46)
+  const demoChildren: Child[] = [{ id: 'demo-a', name: '小禾', sex: 'boy', birthDate: birth, createdAt: new Date().toISOString() }, { id: 'demo-b', name: '小苗', sex: 'boy', birthDate: birth, createdAt: new Date().toISOString() }]
   children.value = demoChildren
-  records.value = demoChildren.flatMap((child, j) => Array.from({ length: 7 }, (_, i) => { const date = rangeStart(today, 6 - i), months = ageMonths(child.birthDate, date); const height = 95 + (months - 36) * 0.65 + j * 0.8; const weight = 14 + (months - 36) * 0.17 + j * 0.2; return makeMeasurement(child, { date, time: '08:00', device: '示例身高尺 + 体重秤', posture: 'height', trials: [{ height, weight }, { height: height + 0.1, weight: weight + 0.1 }, { height: height - 0.1, weight: weight - 0.1 }], notes: '虚构示例，仅用于体验。' }) })).sort((a, b) => a.date.localeCompare(b.date))
+  records.value = demoChildren.flatMap((child, j) => Array.from({ length: 7 }, (_, i) => {
+    const date = rangeStart(today, 6 - i), months = ageMonthsExact(child.birthDate, date)
+    const height = 100 + (months - 40) * 0.6 - j * 1.4, weight = 15.4 + (months - 40) * 0.15 - j * 0.5
+    return makeMeasurement(child, { date, time: '08:00', source: 'home', device: '示例身高尺 + 体重秤', posture: 'height', trials: [{ height, weight }, { height: height + 0.1, weight: weight + 0.1 }, { height: height - 0.1, weight: weight - 0.1 }], notes: '虚构示例，仅用于体验。' })
+  })).sort((a, b) => a.date.localeCompare(b.date))
   selectedId.value = 'demo-a'; navigate('home')
 }
-async function exitDemo() { demo.value = false; comparison.value = false; await run(refresh); navigate('home') }
+async function exitDemo() { demo.value = false; await run(refresh); navigate('home') }
 function updateConnection() { online.value = navigator.onLine }
 function updateSystemTheme(e: MediaQueryListEvent) { isSystemDark.value = e.matches }
-watch([theme, dark], () => { document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'; try { localStorage.setItem('growup-theme', theme.value) } catch { /* The database error message handles unavailable browser storage. */ } }, { immediate: true })
-watch([selectedId, entryMonths], () => { entry.posture = (entryMonths.value ?? 24) < 24 ? 'length' : 'height'; if (!entry.device && latest.value) { entry.device = latest.value.device; entry.time = latest.value.time } })
+watch([theme, dark], () => { document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'; store('growup-theme', theme.value) }, { immediate: true })
+watch(standardId, value => store('growup-standard', value))
+// 新孩子默认加入本次录入；来源切换时调整读数行数
+watch(children, list => { for (const c of list) if (!entryKids[c.id]) entryKids[c.id] = { include: true, trials: blankTrials(trialCount.value) } }, { immediate: true })
+watch(trialCount, n => { for (const kid of Object.values(entryKids)) kid.trials = blankTrials(n) })
+watch(latest, last => { if (!entry.device && last && last.source === 'home') { entry.device = last.device; entry.time = last.time } })
 let unsubscribe: (() => void) | undefined
 const updateSW = registerSW({ onOfflineReady() { offlineReady.value = true }, onNeedRefresh() { updateAvailable.value = true }, onRegisterError() { message.value = '离线缓存未就绪，请联网重新打开。记录仍保存在本机。' } })
 onMounted(async () => {
@@ -92,61 +188,118 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
       <nav aria-label="主导航"><button v-for="item in tabs" :key="item.id" :class="['nav-item', { active: tab === item.id }]" :aria-current="tab === item.id ? 'page' : undefined" @click="navigate(item.id)"><span class="nav-symbol" aria-hidden="true">{{ item.symbol }}</span>{{ item.label }}<span v-if="item.id === 'settings' && needsBackup && !demo" class="nav-dot"></span></button></nav>
       <div class="sidebar-note"><span class="tiny-tree">♧</span><p>成长有自己的节奏。<br>把每一小步，好好记下来。</p></div>
       <div class="local-card"><span class="status-dot"></span><strong>只留在这台设备</strong><p>无需账号 · 无云端上传</p><button @click="navigate('settings')">{{ needsBackup && !demo ? '有新数据，去备份 ↗' : '管理本地数据 ↗' }}</button></div>
-      <div class="sidebar-footer">小树生长 v0.1 <span>为家人而做</span></div>
+      <div class="sidebar-footer">小树生长 v0.2 <span>为家人而做</span></div>
     </aside>
 
     <div class="main-shell">
-      <header class="topbar no-print"><div class="breadcrumb">我们的家庭 <span>/</span> {{ pageTitle }}</div><div class="top-actions"><span class="connection"><i :class="['status-dot', { muted: !online }]"></i>{{ !online ? '当前离线' : offlineReady ? '已可离线' : '离线准备中' }}</span><button class="icon-button" aria-label="切换深色模式" @click="theme = dark ? 'light' : 'dark'">{{ dark ? '☀' : '☾' }}</button><span class="family-avatar" aria-label="家庭本地模式">家</span></div></header>
+      <header class="topbar no-print"><div class="breadcrumb">我们的家庭 <span>/</span> {{ pageTitle }}</div><div class="top-actions"><span class="standard-chip" :title="standard.summary">{{ standard.name }}</span><span class="connection"><i :class="['status-dot', { muted: !online }]"></i>{{ !online ? '当前离线' : offlineReady ? '已可离线' : '离线准备中' }}</span><button class="icon-button" aria-label="切换深色模式" @click="theme = dark ? 'light' : 'dark'">{{ dark ? '☀' : '☾' }}</button><span class="family-avatar" aria-label="家庭本地模式">家</span></div></header>
       <main>
         <div v-if="demo" class="banner demo-banner no-print"><span>正在查看虚构示例 · 不会写入你的档案</span><button @click="exitDemo">退出示例 →</button></div>
         <div v-if="databaseError" class="banner error-banner" role="alert">{{ databaseError }}</div>
         <div v-if="updateAvailable" class="banner no-print"><span>新版本已准备好。请先保存当前输入并完成备份。</span><button @click="updateSW(true)">更新应用</button></div>
-        <div v-if="error" class="banner error-banner" role="alert">{{ error }}<button aria-label="关闭错误提示" @click="error = ''">×</button></div>
+        <div v-if="error && !childDialog?.open" class="banner error-banner" role="alert">{{ error }}<button aria-label="关闭错误提示" @click="error = ''">×</button></div>
         <div v-if="message" class="banner success-banner no-print" role="status">{{ message }}<button aria-label="关闭提示" @click="message = ''">×</button></div>
 
         <template v-if="!ready"><div class="empty-state">正在打开本机成长手账…</div></template>
         <template v-else-if="children.length === 0 && tab !== 'settings'">
-          <div class="page-heading"><div><p class="eyebrow">A LITTLE EVERY MONTH</p><h1>陪伴成长，从今天开始<span>。</span></h1><p class="muted-text">两棵小树，各有自己的生长节奏。</p></div><span class="date-label">{{ prettyDate }}</span></div>
-          <section class="welcome-hero"><div><span class="pill light-pill">给我们家的两个孩子</span><h2>留下每一次长高，<br>看见慢慢长大的力量。</h2><p>每月一次，同样的设备、同样的时段。<br>剩下的，交给这本只属于你们的成长手账。</p><button class="button cream-button" :disabled="!!databaseError" @click="openChildDialog">＋ 创建第一个档案</button><button class="text-button hero-demo" @click="loadDemo">先看看示例 ↗</button></div><div class="plant-scene" aria-hidden="true"><div class="scene-sun"></div><div class="plant plant-big"><i class="stem"></i><i class="leaf leaf-one"></i><i class="leaf leaf-two"></i><i class="leaf leaf-three"></i><i class="pot"></i></div><div class="plant plant-small"><i class="stem"></i><i class="leaf leaf-one"></i><i class="leaf leaf-two"></i><i class="pot"></i></div><div class="scene-ground"></div><span class="scene-caption">GROW TOGETHER, GROW DIFFERENTLY.</span></div></section>
-          <div class="onboarding-grid"><section class="panel"><div class="section-kicker">01 / 建立小档案</div><h3>每个孩子，独立记录</h3><p>用昵称、生理性别和出生日期匹配中国标准。无需真实姓名，也无需账号。</p></section><section class="panel"><div class="section-kicker">02 / 一个月，三次测量</div><h3>把测量做得更可靠</h3><p>同一次测量中读取三组数据，分别取身高和体重的中位数，减少偶然误差。</p></section><section class="panel"><div class="section-kicker">03 / 给记忆留个备份</div><h3>保存、加密，再验证</h3><p>记录只在本机。每次录入后导出加密文件并验证，换设备时靠备份恢复。</p></section></div>
-          <div class="subtle-disclaimer">家庭记录工具，适用0至未满7周岁儿童。趋势与预警仅供复测和就医沟通参考，不用于诊断。</div>
+          <div class="page-heading"><div><p class="eyebrow">A LITTLE EVERY MONTH</p><h1>陪伴成长，从今天开始<span>。</span></h1><p class="muted-text">每个孩子，各有自己的生长节奏。</p></div><span class="date-label">{{ prettyDate }}</span></div>
+          <section class="welcome-hero"><div><span class="pill light-pill">给我们家的孩子</span><h2>留下每一次长高，<br>看见慢慢长大的力量。</h2><p>每月一次，同样的设备、同样的时段。<br>剩下的，交给这本只属于你们的成长手账。</p><button class="button cream-button" :disabled="!!databaseError" @click="openChildDialog()">＋ 创建第一个档案</button><button class="text-button hero-demo" @click="loadDemo">先看看示例 ↗</button></div><div class="plant-scene" aria-hidden="true"><div class="scene-sun"></div><div class="plant plant-big"><i class="stem"></i><i class="leaf leaf-one"></i><i class="leaf leaf-two"></i><i class="leaf leaf-three"></i><i class="pot"></i></div><div class="plant plant-small"><i class="stem"></i><i class="leaf leaf-one"></i><i class="leaf leaf-two"></i><i class="pot"></i></div><div class="scene-ground"></div><span class="scene-caption">GROW TOGETHER, GROW DIFFERENTLY.</span></div></section>
+          <div class="onboarding-grid"><section class="panel"><div class="section-kicker">01 / 建立小档案</div><h3>每个孩子，独立记录</h3><p>昵称、生理性别、出生日期，可加一张小头像。默认使用中国标准，可在设置里切换日本标准。</p></section><section class="panel"><div class="section-kicker">02 / 一个月，三次测量</div><h3>把测量做得更可靠</h3><p>在家测量时连续读三组数据，分别取中位数；双胞胎可以同一页一起录入。体检结果可单次录入。</p></section><section class="panel"><div class="section-kicker">03 / 给记忆留个备份</div><h3>保存、加密，再验证</h3><p>记录只在本机。每次录入后导出加密文件并验证，换设备时靠备份恢复。</p></section></div>
+          <div class="subtle-disclaimer">家庭记录工具。百分位、Z值与预警仅供复测和就医沟通参考，不用于诊断。</div>
         </template>
 
         <template v-else-if="tab === 'home'">
           <div class="page-heading"><div><p class="eyebrow">LITTLE STEPS, LOVELY GROWTH</p><h1>每一小步，都值得记录<span>。</span></h1><p class="muted-text">{{ prettyDate }} · 今天也在好好长大</p></div><button class="button primary-button" @click="navigate('entry')">＋ 记录本月测量</button></div>
-          <section class="family-grid"><button v-for="(child, i) in children" :key="child.id" :class="['child-card', { selected: selected?.id === child.id }]" @click="selectedId = child.id"><span :class="['child-avatar', { peach: i === 1 }]">{{ child.name.slice(0, 1) }}</span><div><div class="child-title">{{ child.name }}<span>{{ child.sex === 'boy' ? '男孩' : '女孩' }}</span></div><p>{{ ageLabel(child) }} <span class="separator">·</span> {{ child.birthDate }}</p><span class="child-update">{{ latestFor(child) ? `最近测量 ${latestFor(child)!.date}` : '还没有测量记录' }}</span></div><span class="selected-check" aria-hidden="true">{{ selected?.id === child.id ? '✓' : '↗' }}</span></button><button v-if="children.length < 2" class="add-child" @click="openChildDialog"><span>＋</span><strong>添加另一个孩子</strong><small>每个孩子都有自己的成长曲线</small></button></section>
+          <section class="family-grid">
+            <div v-for="(child, i) in children" :key="child.id" :class="['child-card', { selected: selected?.id === child.id }]" role="button" tabindex="0" @click="selectedId = child.id" @keydown.enter="selectedId = child.id">
+              <img v-if="child.avatar" :src="child.avatar" alt="" class="child-avatar avatar-img"><span v-else :class="['child-avatar', { peach: i % 2 === 1 }]">{{ child.name.slice(0, 1) }}</span>
+              <div><div class="child-title">{{ child.name }}<span>{{ child.sex === 'boy' ? '男孩' : '女孩' }}</span></div><p>{{ ageLabel(child) }} <span class="separator">·</span> {{ child.birthDate }}</p><span class="child-update">{{ latestFor(child) ? `最近测量 ${latestFor(child)!.date}` : '还没有测量记录' }}</span></div>
+              <button class="text-button edit-child no-print" :aria-label="`编辑${child.name}的档案`" @click.stop="openChildDialog(child)">编辑</button>
+            </div>
+            <button class="add-child" @click="openChildDialog()"><span>＋</span><strong>添加孩子</strong><small>每个孩子都有自己的成长曲线</small></button>
+          </section>
           <div v-if="needsBackup && !demo" class="backup-strip"><span>◈</span><p><strong>给成长记录，多一份安心</strong><small>有新数据尚未验证备份。下次录入前，请保存并核对加密文件。</small></p><button @click="navigate('settings')">去备份 →</button></div>
+
+          <section v-if="familyCompare.length >= 2" class="panel twin-card">
+            <div class="section-heading"><div><p class="eyebrow">SIDE BY SIDE</p><h2>一起长大</h2></div><span>{{ standard.name }}</span></div>
+            <div class="table-scroll"><table><caption class="sr-only">孩子们最近一次测量对比</caption><thead><tr><th>孩子</th><th>最近测量</th><th>身高</th><th>身高百分位</th><th>体重</th><th>近一年身高增长</th></tr></thead><tbody><tr v-for="row in familyCompare" :key="row.child.id"><td><strong>{{ row.child.name }}</strong></td><td>{{ row.last!.date }}</td><td>{{ row.last!.height.toFixed(1) }} cm</td><td><span :class="['score-pill', { caution: row.height?.warning }]">{{ row.height?.z === null ? '—' : row.height?.percentileLabel }}</span></td><td>{{ row.last!.weight.toFixed(1) }} kg</td><td>{{ row.speed ? `${row.speed.perYear.toFixed(1)} cm/年` : '记录满3个月后显示' }}</td></tr></tbody></table></div>
+            <p v-if="pairDiff" class="form-hint">{{ pairDiff.date }} 同日测量：{{ pairDiff.a }} 比 {{ pairDiff.b }} 身高 {{ signed(pairDiff.height) }} cm，体重 {{ signed(pairDiff.weight) }} kg。</p>
+          </section>
+
           <div class="section-heading"><h2>{{ selected?.name }}的成长一览</h2><span>{{ latest ? `最近一次 · ${latest.date}` : '等待第一次测量' }}</span></div>
-          <section class="metric-grid"><button v-for="m in metrics" :key="m" :class="['metric-card', `metric-${m}`]" @click="metric = m; navigate('trend')"><div class="metric-heading"><span>{{ metricLabels[m] }}</span><span class="metric-symbol" aria-hidden="true">{{ m === 'height' ? '↟' : m === 'weight' ? '◒' : '◉' }}</span></div><div class="metric-value">{{ latest ? latest[m].toFixed(1) : '—' }}<small>{{ units[m] }}</small></div><div class="metric-bottom"><span :class="['score-pill', { caution: latest?.scores[m].warning }]">{{ latest ? latest.scores[m].percentileLabel : '尚无记录' }}</span><span>{{ latest ? `Z-score ${latest.scores[m].zLabel}` : '开始记录，慢慢看见变化' }}</span></div></button></section>
-          <div class="overview-grid"><section class="panel chart-panel"><div class="section-heading"><div><p class="eyebrow">THE GROWTH STORY</p><h2>长大，看得见</h2></div><button class="text-button" @click="navigate('trend')">查看详情 ↗</button></div><div class="chart-controls"><div class="segmented"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ m === 'height' ? '身高' : metricLabels[m] }}</button></div><span class="chart-caption">近6个月 · 中国标准</span></div><GrowthChart v-if="selected" :child="selected" :records="selectedRecords.filter(r => r.date >= rangeStart(today, 6))" :metric="metric" :dark="dark && !printing" /><p v-if="!latest" class="chart-empty-note">参考线已就绪，录入后会叠加孩子的实测点。</p><p class="chart-footnote">虚线为标准表的百分位年龄组阶梯参考；实线连接实测点，不代表期间的实际变化。</p></section><aside class="panel monthly-panel"><span class="pill">每月的小约定</span><h3>今天的记录，<br>是明天的回忆。</h3><p>固定设备、固定时段，<br>让每次测量更有可比性。</p><div class="checklist"><span><b>1</b> 脱鞋，轻衣，保持正确体位</span><span><b>2</b> 连续测量三次，系统取中位数</span><span><b>3</b> 保存后，导出并验证备份</span></div><button class="button secondary-button" @click="navigate('entry')">开始本月测量 →</button><small>一次异常先复测，持续偏离再咨询儿科。</small></aside></div>
+          <section class="metric-grid"><button v-for="m in metrics" :key="m" :class="['metric-card', `metric-${m}`]" @click="metric = m; navigate('trend')"><div class="metric-heading"><span>{{ metricLabels[m] }}</span><span class="metric-symbol" aria-hidden="true">{{ m === 'height' ? '↟' : m === 'weight' ? '◒' : '◉' }}</span></div><div class="metric-value">{{ latest ? latest[m].toFixed(1) : '—' }}<small>{{ units[m] }}</small></div><div class="metric-bottom"><span :class="['score-pill', { caution: latest && scoreOf(latest, m).warning }]">{{ latest ? (scoreOf(latest, m).z === null ? '暂无评分' : scoreOf(latest, m).percentileLabel) : '尚无记录' }}</span><span>{{ latest ? (scoreOf(latest, m).z === null ? scoreOf(latest, m).reason : `Z ${scoreOf(latest, m).zLabel}`) : '开始记录，慢慢看见变化' }}</span></div></button></section>
+          <div class="overview-grid"><section class="panel chart-panel"><div class="section-heading"><div><p class="eyebrow">THE GROWTH STORY</p><h2>长大，看得见</h2></div><button class="text-button" @click="navigate('trend')">查看详情 ↗</button></div><div class="chart-controls"><div class="segmented"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ m === 'height' ? '身高' : metricLabels[m] }}</button></div><span class="chart-caption">近6个月 · {{ standard.name }}</span></div><GrowthChart v-if="selected" :series="homeSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :today="today" /><p v-if="!latest" class="chart-empty-note">参考线已就绪，录入后会叠加孩子的实测点。</p><p class="chart-footnote">参考线由标准的LMS参数生成；实线连接实测点，不代表期间的实际变化。</p></section><aside class="panel monthly-panel"><span class="pill">每月的小约定</span><h3>今天的记录，<br>是明天的回忆。</h3><p>固定设备、固定时段，<br>让每次测量更有可比性。</p><div class="checklist"><span><b>1</b> 脱鞋，轻衣，保持正确体位</span><span><b>2</b> 连续测量三次，系统取中位数</span><span><b>3</b> 保存后，导出并验证备份</span></div><button class="button secondary-button" @click="navigate('entry')">开始本月测量 →</button><small>一次异常先复测，持续偏离再咨询儿科。</small></aside></div>
         </template>
 
         <template v-else-if="tab === 'trend' && selected">
-          <div class="page-heading"><div><p class="eyebrow">EVERY CHILD, THEIR OWN CURVE</p><h1>{{ selected.name }}的生长曲线<span>。</span></h1><p class="muted-text">关注自己的变化，让数字帮助记录。</p></div><button class="button secondary-button no-print" @click="printReport">打印 / 保存 PDF ↗</button></div>
-          <div class="toolbar no-print"><label>孩子 <select v-model="selectedId"><option v-for="c in children" :key="c.id" :value="c.id">{{ c.name }}</option></select></label><div class="segmented"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ metricLabels[m] }}</button></div><div class="segmented range-buttons"><button v-for="r in [{ n: 3, label: '3月' }, { n: 6, label: '6月' }, { n: 12, label: '1年' }, { n: 0, label: '全部' }]" :key="r.n" :class="{ active: range === r.n }" @click="range = r.n">{{ r.label }}</button></div></div>
-          <section class="panel"><div class="section-heading"><h2>{{ metricLabels[metric] }} · {{ ageLabel(selected) }}</h2><label v-if="other" class="checkbox-label no-print"><input v-model="comparison" type="checkbox">叠加 {{ other.name }}（按月龄）</label></div><GrowthChart :child="selected" :records="visibleRecords" :metric="metric" :dark="dark && !printing" :compare-child="comparison ? other : undefined" :compare-records="comparison ? otherRecords : undefined" @select="showRecord" /><p v-if="!visibleRecords.length" class="chart-empty-note">这个时间范围还没有记录。可以切换“全部”或添加测量。</p><p class="chart-footnote">参考线仅对应 {{ selected.name }} 的生理性别。{{ comparison ? '双孩按整月龄叠加；不同性别不共用参考线进行评级。' : '' }}可拖动缩放，点击实测点查看记录。PDF 使用浏览器的“另存为 PDF”。</p></section>
-          <section class="panel record-panel"><div class="section-heading"><h2>每一次记录</h2><span>{{ visibleRecords.length }} 次测量</span></div><div v-if="!visibleRecords.length" class="empty-inline">成长故事还没写下第一页。</div><div v-else class="table-scroll"><table><caption class="sr-only">{{ selected.name }}的测量数据及标准分数</caption><thead><tr><th>测量日期</th><th>月龄 / 标准组</th><th>{{ metricLabels[metric] }}</th><th>百分位（估算）</th><th>Z-score（估算）</th><th>提示</th><th class="no-print">操作</th></tr></thead><tbody><template v-for="record in [...visibleRecords].reverse()" :key="record.id"><tr :id="`record-${record.id}`" :class="{ highlighted: highlighted === record.id }" tabindex="0" @click="highlighted = highlighted === record.id ? '' : record.id" @keydown.enter="highlighted = highlighted === record.id ? '' : record.id"><td>{{ record.date }}<small>{{ record.time }}</small></td><td>{{ ageMonths(selected.birthDate, record.date) }}月 / {{ record.scores[metric].referenceMonth }}月组</td><td><strong>{{ record[metric].toFixed(1) }}</strong> {{ units[metric] }}</td><td>{{ record.scores[metric].percentileLabel }}</td><td>{{ record.scores[metric].zLabel }}</td><td><span :class="['score-pill', { caution: record.scores[metric].warning }]">{{ record.scores[metric].warning ? '建议规范复测' : '继续定期记录' }}</span></td><td class="no-print"><button class="text-button" @click.stop="highlighted = highlighted === record.id ? '' : record.id">详情</button></td></tr><tr v-if="highlighted === record.id"><td colspan="7" class="record-detail"><p>三次原始值：{{ record.trials.map(t => `${t.height.toFixed(1)}cm / ${t.weight.toFixed(1)}kg`).join('；') }}</p><p>设备：{{ record.device }} · {{ record.posture === 'length' ? '卧位身长' : '站立身高' }}</p><p>标准：{{ record.standardId }} · {{ record.scores[metric].tableA }} / {{ record.scores[metric].tableB }} · 算法 {{ record.algorithm }}</p><p v-if="record.notes">备注：{{ record.notes }}</p><button v-if="!demo" class="text-button danger-text no-print" :disabled="busy" @click="deleteRecord(record)">删除此记录以更正（需先备份）</button></td></tr></template></tbody></table></div></section>
-          <section class="method-note"><h3>这些数字怎么来的？</h3><p>自动匹配 {{ STANDARD }} 的同性别年龄别表。使用整月龄，选不大于当前月龄的最近表行；24月起按3个月分组，81–83月使用81月组。百分位在附录A相邻节点间线性估算，Z-score在附录B的SD节点间线性估算；两者分别计算。超出表格边界只显示范围，不外推。</p><p>这是应用估算方法，不是官方LMS精确值。BMI≥+1SD或&lt;−2SD、身高/体重≥+2SD或&lt;−2SD时提示规范复测；只作家庭关注提醒，不能诊断营养状况或疾病。<a :href="SOURCE" target="_blank" rel="noopener noreferrer">核对标准原文 ↗</a></p></section>
+          <div class="page-heading"><div><p class="eyebrow">EVERY CHILD, THEIR OWN CURVE</p><h1>{{ selected.name }}的生长曲线<span>。</span></h1><p class="muted-text">关注自己的变化，让数字帮助记录。</p></div><div class="heading-actions no-print"><button class="button secondary-button" @click="saveChartImage">保存图片 ↓</button><button class="button secondary-button" @click="printReport">打印 / 保存 PDF ↗</button></div></div>
+          <div class="toolbar no-print">
+            <label>孩子 <select v-model="selectedId"><option v-for="c in children" :key="c.id" :value="c.id">{{ c.name }}</option></select></label>
+            <div class="segmented"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ metricLabels[m] }}</button></div>
+            <div class="segmented range-buttons"><button v-for="r in [{ n: 3, label: '3月' }, { n: 6, label: '6月' }, { n: 12, label: '1年' }, { n: 0, label: '全部' }]" :key="r.n" :class="{ active: range === r.n }" @click="range = r.n">{{ r.label }}</button></div>
+            <div class="segmented" aria-label="参考线类型"><button :class="{ active: lineMode === 'percentile' }" @click="lineMode = 'percentile'">百分位线</button><button :class="{ active: lineMode === 'z' }" @click="lineMode = 'z'">Z值线</button></div>
+          </div>
+          <section class="panel">
+            <div class="section-heading"><h2>{{ metricLabels[metric] }} · {{ ageLabel(selected) }}</h2><div class="chart-options no-print"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">叠加{{ others.map(c => c.name).join('、') }}</label><label class="checkbox-label"><input v-model="showProjection" type="checkbox">延续参考（12个月）</label></div></div>
+            <GrowthChart ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :line-mode="lineMode" :show-projection="showProjection" :today="today" @select="showRecord" />
+            <p v-if="!visibleRecords.length" class="chart-empty-note">这个时间范围还没有记录。可以切换“全部”或添加测量。</p>
+            <p class="chart-footnote">{{ standard.name }} · {{ selected.sex === 'boy' ? '男童' : '女童' }}参考线。可拖动或双指缩放，点击实测点查看记录。<template v-if="showProjection">虚线“延续参考”按近12个月平均Z值沿标准曲线延伸，只表示“如果保持现在的位置”，不是预测或诊断。</template></p>
+          </section>
+          <section class="panel record-panel"><div class="section-heading"><h2>每一次记录</h2><span>{{ visibleRecords.length }} 次测量</span></div><div v-if="!visibleRecords.length" class="empty-inline">成长故事还没写下第一页。</div><div v-else class="table-scroll"><table><caption class="sr-only">{{ selected.name }}的测量数据及标准分数</caption><thead><tr><th>测量日期</th><th>年龄 / 标准</th><th>{{ metricLabels[metric] }}</th><th>百分位</th><th>Z值</th><th>提示</th><th class="no-print">操作</th></tr></thead><tbody><template v-for="record in [...visibleRecords].reverse()" :key="record.id"><tr :id="`record-${record.id}`" :class="{ highlighted: highlighted === record.id }" tabindex="0" @click="highlighted = highlighted === record.id ? '' : record.id" @keydown.enter="highlighted = highlighted === record.id ? '' : record.id"><td>{{ record.date }}<small>{{ record.source === 'clinic' ? '体检' : record.time }}</small></td><td>{{ ageText(selected.birthDate, record.date) }}<small>{{ scoreOf(record, metric).segment?.label ?? '—' }}</small></td><td><strong>{{ record[metric].toFixed(1) }}</strong> {{ units[metric] }}</td><td>{{ scoreOf(record, metric).percentileLabel }}</td><td>{{ scoreOf(record, metric).zLabel }}</td><td><span :class="['score-pill', { caution: scoreOf(record, metric).warning }]">{{ scoreOf(record, metric).z === null ? scoreOf(record, metric).reason : scoreOf(record, metric).warning ? '建议规范复测' : '继续定期记录' }}</span></td><td class="no-print"><button class="text-button" @click.stop="highlighted = highlighted === record.id ? '' : record.id">详情</button></td></tr><tr v-if="highlighted === record.id"><td colspan="7" class="record-detail"><p>{{ record.source === 'home' ? '三次原始值' : '体检数值' }}：{{ record.trials.map(t => `${t.height.toFixed(1)}cm / ${t.weight.toFixed(1)}kg`).join('；') }}</p><p>{{ record.source === 'home' ? '设备' : '机构/场合' }}：{{ record.device }} · {{ record.posture === 'length' ? '卧位身长' : '站立身高' }} · {{ record.time }}</p><p v-if="scoreOf(record, metric).segment">标准：{{ scoreOf(record, metric).segment!.title }} · {{ scoreOf(record, metric).tableRef }} · {{ scoreOf(record, metric).segment!.lmsOrigin === 'derived' ? 'LMS由原文表格拟合' : 'LMS为原文公布值' }}</p><p v-if="record.notes">备注：{{ record.notes }}</p><button v-if="!demo" class="text-button danger-text no-print" :disabled="busy" @click="deleteRecord(record)">删除此记录以更正（需先备份）</button></td></tr></template></tbody></table></div></section>
+          <section class="method-note"><h3>这些数字怎么来的？</h3><p>按孩子的生理性别和实际月龄（日龄÷30.4375），从当前标准（{{ standard.name }}：{{ standard.summary }}）取 L、M、S 三个参数，相邻年龄行之间线性插值，计算 Z = ((X/M)<sup>L</sup> − 1)/(L·S)，百分位 = Φ(Z)。WS/T 423-2022 原文只公布百分位表和标准差表，本应用对每个年龄行用两表共14个节点拟合 LMS，与原表数值的最大偏差在 0.08 以内（原表精度 0.1）。</p><p>身高/体重 Z&lt;−2 或 ≥+2、BMI Z&lt;−2 或 ≥+1 时提示规范复测；只作家庭关注提醒，不能诊断营养状况或疾病。标准切换处（如7岁）前后来自不同的调查人群，数值可能出现小幅跳变。</p></section>
         </template>
 
         <template v-else-if="tab === 'entry' && selected">
-          <div class="page-heading"><div><p class="eyebrow">A SMALL MONTHLY RITUAL</p><h1>记下今天的成长<span>。</span></h1><p class="muted-text">一次测量，三次读数。系统分别保留身高、体重的中位数。</p></div></div>
+          <div class="page-heading"><div><p class="eyebrow">A SMALL MONTHLY RITUAL</p><h1>记下今天的成长<span>。</span></h1><p class="muted-text">{{ entry.source === 'home' ? '一次测量，三次读数。系统分别保留身高、体重的中位数。' : '录入体检或医院测得的数值，单次即可。' }}</p></div></div>
           <div v-if="entryBlocked" class="banner backup-strip"><p><strong>请先完成上次记录的备份</strong><small>导出并选回文件，确认可以解密恢复后继续。</small></p><button @click="navigate('settings')">去备份 →</button></div>
           <div v-if="saved" class="panel saved-panel"><span class="success-mark">✓</span><h2>这一步，记下来了。</h2><p>现在给它留一份可以恢复的备份。</p><button class="button primary-button" @click="navigate('settings')">导出并验证备份 →</button></div>
-          <form v-else class="entry-layout" @submit.prevent="submitMeasurement"><fieldset class="panel entry-panel" :disabled="busy || entryBlocked || demo || !!databaseError"><legend class="sr-only">录入月度测量</legend><div class="section-heading"><h2>本次测量</h2><span class="pill">每孩每月一条</span></div><div class="form-grid"><label>孩子<select v-model="selectedId"><option v-for="c in children" :key="c.id" :value="c.id">{{ c.name }} · {{ ageLabel(c) }}</option></select></label><label>测量日期<input v-model="entry.date" type="date" :min="selected.birthDate" :max="today" required></label><label>测量时间<input v-model="entry.time" type="time" required></label><label>测量体位<select v-model="entry.posture" required><option value="length">卧位身长（未满2岁）</option><option value="height">站立身高（2岁起）</option></select></label><label class="full-width">设备标识<input v-model="entry.device" maxlength="100" placeholder="例如：客厅身高尺 + 白色电子秤" required></label></div><p v-if="latest" class="form-hint">上次使用：{{ latest.device }} · {{ latest.time }}。尽量保持一致。</p><div class="trial-table"><div class="trial-header"><span>连续三次</span><span>身长 / 身高 <small>cm</small></span><span>体重 <small>kg</small></span></div><div v-for="(trial, i) in entry.trials" :key="i" class="trial-row"><span><b>0{{ i + 1 }}</b> 第{{ ['一', '二', '三'][i] }}次</span><input v-model.number="trial.height" :aria-label="`第${i + 1}次身高厘米`" type="number" inputmode="decimal" step="0.1" min="30" max="160" placeholder="0.0" required><input v-model.number="trial.weight" :aria-label="`第${i + 1}次体重千克`" type="number" inputmode="decimal" step="0.1" min="1" max="100" placeholder="0.0" required></div><div class="trial-summary"><span>中位数</span><strong>{{ medians && Number.isFinite(medians.height) ? medians.height.toFixed(1) : '—' }} <small>cm</small></strong><strong>{{ medians && Number.isFinite(medians.weight) ? medians.weight.toFixed(1) : '—' }} <small>kg</small></strong></div></div><p class="form-hint">本应用质控：三次身高最大差≤0.5cm，体重最大差≤0.2kg。超出时先调整姿势或设备，再重测。</p><label>给这次成长写句话 <span class="optional">可选</span><textarea v-model="entry.notes" maxlength="1000" rows="3" placeholder="例如：早饭前测量，最近学会了骑滑步车。"></textarea></label><label class="checkbox-label conditions"><input v-model="conditions" type="checkbox" required>我确认三次使用同一设备、同一时段和规范体位，读数已核对。</label><button class="button primary-button save-button" type="submit">{{ busy ? '正在保存…' : '保存三次读数与中位数' }}</button></fieldset><aside class="panel measuring-guide"><span class="pill">测量前的30秒</span><h3>把小事，<br>做得认真一点。</h3><ol><li><strong>固定时间</strong><p>尽量选每月相近日期、同一时段，避免餐后或剧烈运动后。</p></li><li><strong>固定设备</strong><p>秤放在坚硬平整地面，测前归零。身高尺固定垂直。</p></li><li><strong>摆好体位</strong><p>2岁以下用卧位量床；2岁起脱鞋站立、头位端正。不会站稳时请向专业人员求助。</p></li><li><strong>读三次，取中位数</strong><p>每次重新摆好体位再读数。中位数不能消除设备偏差。</p></li></ol><a :href="SOURCE" target="_blank" rel="noopener noreferrer">测量依据与标准原文 ↗</a></aside></form>
+          <form v-else class="entry-layout" @submit.prevent="submitMeasurement">
+            <fieldset class="panel entry-panel" :disabled="busy || entryBlocked || demo || !!databaseError">
+              <legend class="sr-only">录入测量</legend>
+              <div class="section-heading"><h2>本次测量</h2><div class="segmented" role="radiogroup" aria-label="记录来源"><button type="button" role="radio" :aria-checked="entry.source === 'home'" :class="{ active: entry.source === 'home' }" @click="entry.source = 'home'">在家测量 · 三次</button><button type="button" role="radio" :aria-checked="entry.source === 'clinic'" :class="{ active: entry.source === 'clinic' }" @click="entry.source = 'clinic'">体检记录 · 单次</button></div></div>
+              <div v-if="children.length > 1" class="kid-picker"><span>这次测量谁？</span><label v-for="c in children" :key="c.id" class="checkbox-label"><input v-model="entryKids[c.id].include" type="checkbox">{{ c.name }}</label></div>
+              <div class="form-grid">
+                <label>测量日期<input v-model="entry.date" type="date" :max="today" required></label>
+                <label>测量时间<input v-model="entry.time" type="time" required></label>
+                <label class="full-width">{{ entry.source === 'home' ? '设备标识' : '机构 / 场合' }}<input v-model="entry.device" maxlength="100" :placeholder="entry.source === 'home' ? '例如：客厅身高尺 + 白色电子秤' : '例如：3歳児健診 / 保育园体检'" required></label>
+              </div>
+              <p v-if="latest && entry.source === 'home'" class="form-hint">上次使用：{{ latest.device }} · {{ latest.time }}。尽量保持一致。</p>
+              <div v-for="child in entryChildren" :key="child.id" class="trial-table kid-block">
+                <div class="kid-block-title"><img v-if="child.avatar" :src="child.avatar" alt="" class="mini-avatar"><strong>{{ child.name }}</strong><span>{{ ageLabel(child) }} · {{ postureLabel(child) }}</span></div>
+                <div class="trial-header"><span>{{ entry.source === 'home' ? '连续三次' : '体检数值' }}</span><span>身长 / 身高 <small>cm</small></span><span>体重 <small>kg</small></span></div>
+                <div v-for="(trial, i) in entryKids[child.id].trials" :key="i" class="trial-row"><span><b>0{{ i + 1 }}</b> {{ entry.source === 'home' ? `第${['一', '二', '三'][i]}次` : '数值' }}</span><input v-model.number="trial.height" :aria-label="`${child.name} 第${i + 1}次身高厘米`" type="number" inputmode="decimal" step="0.1" min="30" max="200" placeholder="0.0" required><input v-model.number="trial.weight" :aria-label="`${child.name} 第${i + 1}次体重千克`" type="number" inputmode="decimal" step="0.01" min="1" max="150" placeholder="0.0" required></div>
+                <div v-if="entry.source === 'home'" class="trial-summary"><span>中位数</span><strong>{{ medianFor(child.id) ? medianFor(child.id)!.height.toFixed(1) : '—' }} <small>cm</small></strong><strong>{{ medianFor(child.id) ? medianFor(child.id)!.weight.toFixed(1) : '—' }} <small>kg</small></strong></div>
+              </div>
+              <p v-if="!entryChildren.length" class="danger-text">请至少选择一个孩子。</p>
+              <p v-if="entry.source === 'home'" class="form-hint">本应用质控：三次身高最大差≤0.5cm，体重最大差≤0.2kg。超出时先调整姿势或设备，再重测。</p>
+              <label>给这次成长写句话 <span class="optional">可选</span><textarea v-model="entry.notes" maxlength="1000" rows="3" placeholder="例如：早饭前测量，最近学会了骑滑步车。"></textarea></label>
+              <label v-if="entry.source === 'home'" class="checkbox-label conditions"><input v-model="conditions" type="checkbox" required>我确认三次使用同一设备、同一时段和规范体位，读数已核对。</label>
+              <button class="button primary-button save-button" type="submit">{{ busy ? '正在保存…' : entry.source === 'home' ? '保存三次读数与中位数' : '保存体检记录' }}</button>
+            </fieldset>
+            <aside class="panel measuring-guide"><span class="pill">测量前的30秒</span><h3>把小事，<br>做得认真一点。</h3><ol><li><strong>固定时间</strong><p>尽量选每月相近日期、同一时段，避免餐后或剧烈运动后。</p></li><li><strong>固定设备</strong><p>秤放在坚硬平整地面，测前归零。身高尺固定垂直。</p></li><li><strong>摆好体位</strong><p>2岁以下用卧位量床；2岁起脱鞋站立、头位端正。</p></li><li><strong>读三次，取中位数</strong><p>每次重新摆好体位再读数。中位数不能消除设备偏差。</p></li><li><strong>双胞胎一起测</strong><p>同一时段、同一设备轮流测量，一起保存，对比才有意义。</p></li></ol></aside>
+          </form>
         </template>
 
         <template v-else-if="tab === 'settings'">
           <div class="page-heading"><div><p class="eyebrow">KEEP THE LITTLE THINGS SAFE</p><h1>安心保存，慢慢长大<span>。</span></h1><p class="muted-text">数据在本机，备份在你手里。</p></div></div>
-          <div class="settings-grid"><section class="panel"><div class="section-heading"><h2>加密备份与恢复</h2><span :class="['pill', { 'warning-pill': needsBackup && !demo }]">{{ needsBackup && !demo ? '有新数据待备份' : '已验证 / 尚无数据' }}</span></div><p class="muted-text">设置至少12个字符的口令。文件使用 AES-256-GCM 加密，口令不会保存，也无法找回。</p><fieldset :disabled="busy || demo || !!databaseError"><label>备份口令<input v-model="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少12个字符，建议使用长口令"></label><label>再次输入口令（导出时必填）<input v-model="passwordConfirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="确认你的备份口令"></label><button class="button primary-button full-width" :disabled="!children.length" @click="exportBackup">1. 导出加密备份</button><p class="form-hint">确认文件已下载后，把刚导出的文件选回来验证。仅点击下载不会解除备份提醒。</p><input ref="fileInput" class="sr-only" type="file" accept=".growup,application/json" aria-label="选择加密备份文件" @change="readBackup"><button class="button secondary-button full-width" @click="fileInput?.click()">2. 选择文件，验证或恢复</button></fieldset><p class="form-hint">恢复会替换本机全部档案和记录；有现有数据时，须先验证现有数据的备份。建议加密文件在另一设备保留一份。</p><div class="security-note">备份文件加密；IndexedDB中的本机记录未额外加密。请使用自己的设备和浏览器账号。</div></section>
+          <section class="panel standard-panel">
+            <p class="eyebrow">TRACEABLE BY DESIGN</p><h2>生长标准</h2>
+            <div class="standard-options" role="radiogroup" aria-label="选择生长标准">
+              <label v-for="pack in standards" :key="pack.id" :class="['standard-option', { active: standardId === pack.id, disabled: !isUsable(pack.id) }]"><input v-model="standardId" type="radio" name="standard" :value="pack.id" :disabled="!isUsable(pack.id)"><span><strong>{{ pack.name }}</strong><small>{{ pack.summary }}</small></span></label>
+            </div>
+            <dl class="segment-list"><div v-for="seg in standard.segments" :key="seg.id"><dt>{{ Math.floor(seg.fromMonth / 12) }}–{{ seg.toMonth / 12 }}岁</dt><dd><strong>{{ seg.title }}</strong> <span :class="['pill', { 'warning-pill': seg.status !== 'ready' }]">{{ seg.status === 'ready' ? '已启用' : '数据核实中' }}</span><br><small>{{ seg.publisher }} · {{ seg.lmsOrigin === 'derived' ? 'LMS由原文表格拟合' : 'LMS采用原文公布值' }}。{{ seg.note }}</small><a v-if="seg.source" :href="seg.source" target="_blank" rel="noopener noreferrer"> 原文 ↗</a></dd></div></dl>
+            <p class="form-hint">切换标准不会改动任何记录：只保存原始测量，百分位和Z值按所选标准实时计算。“核实中”的标准在原文数值录入并逐项核对前不参与评分。</p>
+          </section>
+          <div class="settings-grid"><section class="panel"><div class="section-heading"><h2>加密备份与恢复</h2><span :class="['pill', { 'warning-pill': needsBackup && !demo }]">{{ needsBackup && !demo ? '有新数据待备份' : '已验证 / 尚无数据' }}</span></div><p class="muted-text">设置至少12个字符的口令。文件使用 AES-256-GCM 加密，口令不会保存，也无法找回。</p><fieldset :disabled="busy || demo || !!databaseError"><label>备份口令<input v-model="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少12个字符，建议使用长口令"></label><label>再次输入口令（导出时必填）<input v-model="passwordConfirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="确认你的备份口令"></label><button class="button primary-button full-width" :disabled="!children.length" @click="exportBackup">1. 导出加密备份</button><p class="form-hint">确认文件已下载后，把刚导出的文件选回来验证。仅点击下载不会解除备份提醒。</p><input ref="fileInput" class="sr-only" type="file" aria-label="选择加密备份文件" @change="readBackup"><button class="button secondary-button full-width" @click="fileInput?.click()">2. 选择文件，验证或恢复</button></fieldset><p class="form-hint">恢复会替换本机全部档案和记录；有现有数据时，须先验证现有数据的备份。可导入旧版（v0.1）备份。建议加密文件在另一设备保留一份。</p><div class="security-note">备份文件加密（含头像）；IndexedDB中的本机记录未额外加密。请使用自己的设备和浏览器账号。</div></section>
           <div class="settings-stack"><section class="panel"><h2>设备存储</h2><div class="storage-summary"><span>{{ children.length }} 个档案</span><span>{{ records.length }} 条记录</span><span>数据版本 r{{ revision }}</span></div><p class="muted-text">{{ storageState }}</p><button class="button secondary-button" :disabled="busy" @click="requestStorage">申请持久化存储</button><p class="form-hint">清除网站数据、卸载或更换浏览器可能丢失本机记录。持久化授权不能代替备份。</p></section><section class="panel"><h2>外观与安装</h2><label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><p class="form-hint">使用 HTTPS 打开后，可从浏览器菜单“安装应用”或“添加到主屏幕”。首次联网缓存完成后支持离线。</p></section></div>
-          <section class="panel"><div class="section-heading"><h2>每月测量提醒</h2><span class="pill">日历文件</span></div><p class="muted-text">导入系统日历后提醒，不依赖网页后台运行。建议选择每月1–28日。</p><div class="form-grid"><label>首次提醒日期<input v-model="reminderDate" type="date" :min="today"></label><label>本地时间<input v-model="reminderTime" type="time"></label></div><button class="button secondary-button" @click="reminder">导出12个月 ICS 提醒 ↗</button><p class="form-hint">日历事件不包含孩子姓名或测量数据。导入后的提醒权限由日历应用管理。</p></section>
-          <section class="panel standard-panel"><p class="eyebrow">TRACEABLE BY DESIGN</p><h2>每一个数字，都有出处</h2><dl><div><dt>标准版本</dt><dd>{{ STANDARD }}</dd></div><div><dt>适用范围</dt><dd>0至未满84月龄，按生理性别匹配</dd></div><div><dt>实施日期</dt><dd>2023-03-01</dd></div><div><dt>计算版本</dt><dd>{{ ALGORITHM }}</dd></div><div><dt>数据核对</dt><dd>12张表，528个年龄行；2026-12-07提取</dd></div></dl><a :href="SOURCE" target="_blank" rel="noopener noreferrer">查看国家卫生健康委标准原文 ↗</a><p class="form-hint">使用标准表节点分段估算，不使用未公开LMS参数。早产校正、疾病及特殊人群评价未纳入本版，请由专业人员评估。</p></section></div>
+          <section class="panel"><div class="section-heading"><h2>每月测量提醒</h2><span class="pill">日历文件</span></div><p class="muted-text">导入系统日历后提醒，不依赖网页后台运行。建议选择每月1–28日。</p><div class="form-grid"><label>首次提醒日期<input v-model="reminderDate" type="date" :min="today"></label><label>本地时间<input v-model="reminderTime" type="time"></label></div><button class="button secondary-button" @click="reminder">导出12个月 ICS 提醒 ↗</button><p class="form-hint">日历事件不包含孩子姓名或测量数据。导入后的提醒权限由日历应用管理。</p></section></div>
         </template>
         <footer class="main-footer"><span>小树生长 · 每个孩子都有自己的节奏</span><span>家庭记录，非诊断工具</span></footer>
       </main>
     </div>
-    <dialog ref="childDialog" class="modal"><form @submit.prevent="createChild"><div class="section-heading"><h2>认识一棵小树</h2><button class="icon-button" type="button" aria-label="关闭建档" @click="childDialog?.close()">×</button></div><p class="muted-text">只需这些信息，就能开始记录。使用昵称即可。</p><label>孩子昵称<input v-model="childForm.name" maxlength="24" required autofocus placeholder="例如：小禾"></label><div class="form-grid"><label>生理性别<select v-model="childForm.sex" required><option value="boy">男孩</option><option value="girl">女孩</option></select></label><label>出生日期<input v-model="childForm.birthDate" type="date" :max="today" required></label></div><p class="form-hint">首版支持未满7周岁儿童，信息仅存于本机。</p><p v-if="error" class="danger-text" role="alert">{{ error }}</p><button class="button primary-button full-width" :disabled="busy" type="submit">创建档案 →</button></form></dialog>
-    <dialog ref="restoreDialog" class="modal" @close="pendingBackup = undefined"><div class="section-heading"><h2>备份已成功解密</h2><button class="icon-button" aria-label="关闭备份预览" @click="restoreDialog?.close()">×</button></div><template v-if="pendingBackup"><p class="muted-text">{{ fileName }}</p><div class="backup-preview"><strong>{{ pendingBackup.children.map(c => c.name).join('、') || '无档案' }}</strong><p>{{ pendingBackup.measurements.length }} 条测量 · 版本 r{{ pendingBackup.revision }}</p><small>{{ pendingBackup.exportedAt }} · 已校验结构、标准版本及原始测量</small></div><button class="button primary-button full-width" :disabled="busy || demo" @click="verifyCurrent">验证：确认这是本机最新备份</button><div class="restore-area"><h3>需要从文件恢复？</h3><p>这会覆盖本机全部档案与测量。若有数据，须先验证它们的当前备份。</p><label>输入“替换”确认覆盖<input v-model="replaceText" autocomplete="off" placeholder="替换"></label><button class="button danger-button full-width" :disabled="busy || replaceText !== '替换' || demo" @click="replaceData">替换本机数据并恢复</button></div></template><p v-if="error" class="danger-text" role="alert">{{ error }}</p></dialog>
+    <dialog ref="childDialog" class="modal" @close="error = ''"><form @submit.prevent="submitChild"><div class="section-heading"><h2>{{ editing ? '编辑档案' : '认识一棵小树' }}</h2><button class="icon-button" type="button" aria-label="关闭档案窗口" @click="childDialog?.close()">×</button></div><p class="muted-text">使用昵称即可。信息和头像只保存在本机，并随加密备份一起导出。</p>
+      <div class="avatar-field"><img v-if="childForm.avatar" :src="childForm.avatar" alt="头像预览" class="avatar-preview"><span v-else class="avatar-preview placeholder">{{ childForm.name.slice(0, 1) || '＋' }}</span><div><label class="button secondary-button avatar-button">选择头像<input class="sr-only" type="file" accept="image/*" aria-label="选择头像图片" @change="pickAvatar"></label><button v-if="childForm.avatar" type="button" class="text-button" @click="childForm.avatar = ''">移除</button><small>自动裁成128×128小图（约10KB），原图不保存。</small></div></div>
+      <label>孩子昵称<input v-model="childForm.name" maxlength="24" required autofocus placeholder="例如：小禾"></label><div class="form-grid"><label>生理性别<select v-model="childForm.sex" required><option value="boy">男孩</option><option value="girl">女孩</option></select></label><label>出生日期<input v-model="childForm.birthDate" type="date" :max="today" required></label></div><p class="form-hint">建档范围为出生至未满18周岁。</p><p v-if="error" class="danger-text" role="alert">{{ error }}</p><button class="button primary-button full-width" :disabled="busy" type="submit">{{ editing ? '保存修改 →' : '创建档案 →' }}</button></form></dialog>
+    <dialog ref="restoreDialog" class="modal" @close="pendingBackup = undefined"><div class="section-heading"><h2>备份已成功解密</h2><button class="icon-button" aria-label="关闭备份预览" @click="restoreDialog?.close()">×</button></div><template v-if="pendingBackup"><p class="muted-text">{{ fileName }}</p><div class="backup-preview"><strong>{{ pendingBackup.children.map(c => c.name).join('、') || '无档案' }}</strong><p>{{ pendingBackup.measurements.length }} 条测量 · 版本 r{{ pendingBackup.revision }}</p><small>{{ pendingBackup.exportedAt }} · 已校验结构与原始测量</small></div><button class="button primary-button full-width" :disabled="busy || demo" @click="verifyCurrent">验证：确认这是本机最新备份</button><div class="restore-area"><h3>需要从文件恢复？</h3><p>这会覆盖本机全部档案与测量。若有数据，须先验证它们的当前备份。</p><label>输入“替换”确认覆盖<input v-model="replaceText" autocomplete="off" placeholder="替换"></label><button class="button danger-button full-width" :disabled="busy || replaceText !== '替换' || demo" @click="replaceData">替换本机数据并恢复</button></div></template><p v-if="error" class="danger-text" role="alert">{{ error }}</p></dialog>
   </div>
 </template>

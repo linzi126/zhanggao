@@ -1,0 +1,33 @@
+import type { Metric, Sex } from '../types'
+import type { Lms } from './lms'
+
+export type StandardId = 'cn' | 'jp'
+export type TableKey = `${Sex}:${Metric}`
+export interface LmsRow extends Lms { month: number; maxResidual?: number }
+
+export interface Segment {
+  id: string
+  /** 简称，用于图例与表格 */
+  label: string
+  title: string
+  publisher: string
+  /** 适用月龄 [fromMonth, toMonth) */
+  fromMonth: number
+  toMonth: number
+  /** pending：原文数据尚未录入核实，不参与评分 */
+  status: 'ready' | 'pending'
+  /** published：原文直接公布LMS；derived：由原文百分位/SD表反推 */
+  lmsOrigin: 'published' | 'derived'
+  source?: string
+  note: string
+  /** 不允许跨越插值的月龄（例如体位切换） */
+  breaks?: number[]
+  tables: Partial<Record<TableKey, { ref: string; rows: LmsRow[] }>>
+}
+
+export interface StandardPack {
+  id: StandardId
+  name: string
+  summary: string
+  segments: Segment[]
+}

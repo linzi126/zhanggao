@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest'
+import reference from '../src/data/wst423-2022.json'
+import { ageMonths, ageMonthsExact, makeMeasurement, median3, parseDate, rangeStart, validateAvatar, validateChild, velocity } from '../src/domain'
+import { decryptBackup, encryptBackup, sameData, validateBackup } from '../src/backup'
+import { reminderICS } from '../src/reminder'
+import { fitLms, normalCdf, valueFromLms, zFromLms } from '../src/standards/lms'
+import { deriveRows, wst423 } from '../src/standards/cn-wst423'
+import { curve, getStandard, isUsable, lmsAt, percentileZ, projection, score, segmentAt, valueAt } from '../src/standards'
+import type { BackupData, Child } from '../src/types'
+
+// 虚构测试数据；不包含任何真实家庭信息
+const child: Child = { id: 'a', name: '小禾', sex: 'boy', birthDate: '2023-06-15', createdAt: '2026-12-07T00:00:00.000Z' }
+const input = { date: '2026-06-15', time: '08:00', source: 'home' as const, device: 'height ruler + scale', posture: 'height' as const, trials: [{ height: 97.5, weight: 14.6 }, { height: 97.6, weight: 14.5 }, { height: 97.4, weight: 14.7 }], notes: '' }
+const data = (): BackupData => ({ schema: 2, exportedAt: '2026-12-07T00:00:00.000Z', revision: 2, children: [child], measurements: [makeMeasurement(child, input)] })
+type Row = { month: number; values: number[] }
+const tables = reference.tables as Record<string, Row[]>
+
+describe('日期、中位数与记录', () => {
+  it('中位数排序，不修改原输入', () => { const raw = [102, 100, 101]; expect(median3(raw)).toBe(101); expect(raw).toEqual([102, 100, 101]) })
+  it.each([[[1, 2]], [[1, NaN, 2]], [[Infinity, 2, 3]], [[]]])('拒绝无效三次读数 %j', values => expect(() => median3(values)).toThrow())
+  it('生日整月边界、月末与闰年', () => { expect(ageMonths('2023-06-15', '2026-06-14')).toBe(35); expect(ageMonths('2023-06-15', '2026-06-15')).toBe(36); expect(ageMonths('2024-01-31', '2024-02-29')).toBe(1); expect(ageMonths('2024-02-29', '2025-02-28')).toBe(12) })
+  it('实际月龄按日龄÷30.4375', () => { expect(ageMonthsExact('2023-01-01', '2024-01-01')).toBeCloseTo(365 / 30.4375, 9) })
+  it('非法日期/反向日期拒绝', () => { expect(() => parseDate('2026-02-30')).toThrow(); expect(() => ageMonths('2026-01-02', '2026-01-01')).toThrow() })
+  it('范围滤镜使用自然月', () => expect(rangeStart('2024-05-31', 3)).toBe('2024-02-29'))
+  it('家庭测量：三次原始值、中位数、BMI；不保存评分快照', () => { const r = makeMeasurement(child, input); expect(r.height).toBe(97.5); expect(r.weight).toBe(14.6); expect(r.bmi).toBe(14.6 / 0.975 ** 2); expect(r.trials).toHaveLength(3); expect(r.dayKey).toBe('a:2026-06-15'); expect(r).not.toHaveProperty('scores') })
+  it('体检记录：单次数值，不做三次质控', () => { const r = makeMeasurement(child, { ...input, source: 'clinic', device: '3歳児健診', trials: [{ height: 98.2, weight: 15.1 }] }); expect(r.height).toBe(98.2); expect(() => makeMeasurement(child, { ...input, source: 'clinic', trials: input.trials })).toThrow() })
+  it('三次差异超过质控阈值拒绝', () => expect(() => makeMeasurement(child, { ...input, trials: [{ height: 97, weight: 14 }, { height: 98, weight: 14 }, { height: 97, weight: 14 }] })).toThrow('三次差异'))
+  it('未来日期、出生前、体位不匹配拒绝', () => { expect(() => makeMeasurement(child, { ...input, date: '2099-01-01' })).toThrow(); expect(() => makeMeasurement(child, { ...input, date: '2023-01-01' })).toThrow(); expect(() => makeMeasurement(child, { ...input, posture: 'length' })).toThrow() })
+  it('建档：未满18岁可建，超龄与未知性别拒绝；编辑时不受年龄限制', () => { expect(() => validateChild({ ...child, birthDate: '2015-01-01' }, '2026-12-07')).not.toThrow(); expect(() => validateChild({ ...child, birthDate: '2008-01-01' }, '2026-12-07')).toThrow(); expect(() => validateChild({ ...child, birthDate: '2008-01-01' }, '2026-12-07', false)).not.toThrow(); expect(() => validateChild({ ...child, sex: 'other' as never })).toThrow() })
+  it('头像只接受小尺寸图片 data URL', () => { expect(validateAvatar('data:image/webp;base64,AAAA')).toBeTruthy(); expect(() => validateAvatar('data:text/html;base64,AAAA')).toThrow(); expect(() => validateAvatar(`data:image/png;base64,${'A'.repeat(80_000)}`)).toThrow(); expect(validateAvatar(undefined)).toBeUndefined() })
+  it('生长速度取最接近12个月的记录换算为每年', () => { const rs = [makeMeasurement(child, { ...input, date: '2025-06-15', trials: input.trials.map(t => ({ ...t, height: t.height - 7 })) }), makeMeasurement(child, input)]; expect(velocity(rs, 'height')!.perYear).toBeCloseTo(7 * 12 / ((parseDate('2026-06-15').getTime() - parseDate('2025-06-15').getTime()) / 86_400_000 / 30.4375), 6) })
+})
+
+describe('LMS 数学', () => {
+  it('Z ↔ 数值往返，L=0 时使用对数形式', () => { for (const lms of [{ L: 1, M: 100, S: 0.04 }, { L: -1.2, M: 15.5, S: 0.08 }, { L: 0, M: 15, S: 0.1 }]) for (const z of [-2.5, -1, 0, 1.3, 3]) expect(zFromLms(valueFromLms(z, lms)!, lms)).toBeCloseTo(z, 9) })
+  it('Φ(z) 精度足够换算百分位', () => { expect(normalCdf(0)).toBeCloseTo(0.5, 7); expect(normalCdf(percentileZ[97])).toBeCloseTo(0.97, 5); expect(normalCdf(percentileZ[3])).toBeCloseTo(0.03, 5); expect(normalCdf(-2)).toBeCloseTo(0.0227501, 6) })
+  it('拟合能还原已知 LMS 生成的节点', () => { const truth = { L: -0.7, M: 16.2, S: 0.085 }; const fit = fitLms([-3, -2, -1, 0, 1, 2, 3].map(z => ({ z, value: valueFromLms(z, truth)! }))); expect(fit.L).toBeCloseTo(truth.L, 3); expect(fit.M).toBeCloseTo(truth.M, 6); expect(fit.S).toBeCloseTo(truth.S, 5) })
+})
+
+describe('WS/T 423-2022 数据与反推 LMS', () => {
+  it('12张表每表44行、升序、0–81月、A/B 中位数一致', () => {
+    expect(Object.keys(tables)).toHaveLength(12)
+    for (const [k, rows] of Object.entries(tables)) {
+      expect(rows).toHaveLength(44); expect(rows[0].month).toBe(0); expect(rows.at(-1)!.month).toBe(81)
+      rows.forEach((r, i) => { expect(r.values).toHaveLength(7); expect(r.values.every((v, j) => j === 0 || v > r.values[j - 1])).toBe(true); if (i) expect(r.month).toBeGreaterThan(rows[i - 1].month) })
+      if (k.startsWith('A')) rows.forEach((r, i) => expect(r.values[3]).toBe(tables[k.replace('A', 'B')][i].values[3]))
+    }
+  })
+  it('每个年龄行的 LMS 还原原表14个节点，最大偏差 < 0.08（原表精度0.1）', () => {
+    for (const sex of ['boy', 'girl'] as const) for (const metric of ['height', 'weight', 'bmi'] as const) for (const row of deriveRows(sex, metric)) expect(row.maxResidual!).toBeLessThan(0.08)
+  })
+  it('官方锚点：36月男童身高 P50=97.5、女童 P50=96.2', () => { expect(score('cn', 'boy', 'height', 36, 97.5).z!).toBeCloseTo(0, 1); expect(Math.abs(score('cn', 'boy', 'height', 36, 97.5).percentile! - 50)).toBeLessThan(2); expect(Math.abs(score('cn', 'girl', 'height', 36, 96.2).z!)).toBeLessThan(0.05) })
+  it('官方锚点：出生男童体重 −2SD=2.7kg；36月女童身高 −2SD=89.3cm（按数值比较，偏差 < 0.08）', () => { expect(Math.abs(valueAt('cn', 'boy', 'weight', 0, -2)! - 2.7)).toBeLessThan(0.08); expect(Math.abs(valueAt('cn', 'girl', 'height', 36, -2)! - 89.3)).toBeLessThan(0.08) })
+  it('每张表每行：曲线在 ±2SD、P3、P97 处的数值与原表偏差 < 0.08（原表精度0.1）', () => {
+    for (const sex of ['boy', 'girl'] as const) for (const metric of ['height', 'weight', 'bmi'] as const) {
+      const i = (metric === 'weight' ? 1 : metric === 'height' ? 3 : 9) + (sex === 'girl' ? 1 : 0)
+      tables[`B.${i}`].forEach((row, k) => {
+        expect(Math.abs(valueAt('cn', sex, metric, row.month, -2)! - row.values[1])).toBeLessThan(0.08)
+        expect(Math.abs(valueAt('cn', sex, metric, row.month, 2)! - row.values[5])).toBeLessThan(0.08)
+        const a = tables[`A.${i}`][k]
+        expect(Math.abs(valueAt('cn', sex, metric, a.month, percentileZ[3])! - a.values[0])).toBeLessThan(0.08)
+        expect(Math.abs(valueAt('cn', sex, metric, a.month, percentileZ[97])! - a.values[6])).toBeLessThan(0.08)
+      })
+    }
+  })
+  it('2岁后每3个月一行：中间月龄线性插值，而不是取下一行', () => {
+    const lo = lmsAt(wst423, 'boy', 'height', 45)!, hi = lmsAt(wst423, 'boy', 'height', 48)!, mid = lmsAt(wst423, 'boy', 'height', 46.5)!
+    expect(mid.M).toBeCloseTo((lo.M + hi.M) / 2, 9); expect(mid.M).toBeGreaterThan(lo.M)
+  })
+  it('24月体位切换处不跨越插值；81–84月沿用81月行', () => { expect(lmsAt(wst423, 'boy', 'height', 23.9)!.M).toBe(lmsAt(wst423, 'boy', 'height', 23)!.M); expect(lmsAt(wst423, 'boy', 'height', 83.5)!.M).toBe(lmsAt(wst423, 'boy', 'height', 81)!.M) })
+  it('预警：身高 Z<−2 或 ≥+2；BMI ≥+1', () => { expect(score('cn', 'boy', 'height', 36, 87).warning).toBe(true); expect(score('cn', 'boy', 'height', 36, 97.5).warning).toBe(false); expect(score('cn', 'boy', 'bmi', 36, tables['B.9'].find(r => r.month === 36)!.values[4] + 0.05).warning).toBe(true) })
+})
+
+describe('标准包与分段', () => {
+  it('中国：0–7岁 WS/T 423 已启用；7–18岁 李辉2009 核实中不评分，也不用旧表外推', () => {
+    expect(segmentAt('cn', 46)!.id).toBe('cn-wst423-2022'); expect(segmentAt('cn', 100)!.id).toBe('cn-lihui-2009')
+    const s = score('cn', 'boy', 'height', 100, 125); expect(s.z).toBeNull(); expect(s.reason).toContain('核实中')
+  })
+  it('日本：JSPE 2000 一段式，数据录入前不可选', () => { expect(getStandard('jp').segments).toHaveLength(1); expect(isUsable('jp')).toBe(false); expect(isUsable('cn')).toBe(true); expect(score('jp', 'boy', 'height', 46, 100).z).toBeNull() })
+  it('参考曲线在标准断档处为 null', () => { const pts = curve('cn', 'boy', 'height', 0, 80, 90); expect(pts.find(p => p[0] === 82)![1]).not.toBeNull(); expect(pts.find(p => p[0] === 86)![1]).toBeNull() })
+  it('延续参考：沿近12个月平均Z延伸，不跨入核实中的年龄段', () => {
+    const z = 0.5, pts = [40, 43, 46].map(age => ({ age, value: valueFromLms(z, lmsAt(wst423, 'boy', 'height', age)!)! }))
+    const p = projection('cn', 'boy', 'height', pts)!; expect(p.z).toBeCloseTo(0.5, 6); expect(p.points.at(-1)!.age).toBeCloseTo(58, 6)
+    expect(projection('cn', 'boy', 'height', [{ age: 80, value: 120 }])!.points.at(-1)!.age).toBeLessThan(84)
+  })
+})
+
+describe('加密备份', () => {
+  it('加密往返，文件无明文姓名/生日', async () => { const original = data(); const file = await encryptBackup(original, 'passphrase12345'); expect(file.includes(child.name)).toBe(false); expect(file.includes(child.birthDate)).toBe(false); expect(sameData(original, await decryptBackup(file, 'passphrase12345'))).toBe(true) })
+  it('每次加密使用新的盐与IV；错误口令、篡改、弱口令、超大迭代拒绝', async () => {
+    expect(await encryptBackup(data(), 'passphrase12345')).not.toBe(await encryptBackup(data(), 'passphrase12345'))
+    const file = await encryptBackup(data(), 'passphrase12345')
+    await expect(decryptBackup(file, 'wrongpass123456')).rejects.toThrow()
+    const tampered = JSON.parse(file); tampered.data = (tampered.data[0] === 'A' ? 'B' : 'A') + tampered.data.slice(1); await expect(decryptBackup(JSON.stringify(tampered), 'passphrase12345')).rejects.toThrow()
+    await expect(encryptBackup(data(), 'short')).rejects.toThrow()
+    const slow = JSON.parse(file); slow.iterations = 999999999; await expect(decryptBackup(JSON.stringify(slow), 'passphrase12345')).rejects.toThrow()
+  })
+  it('结构校验：孤儿记录、同日重复、篡改中位数拒绝', () => {
+    const orphan = data(); orphan.measurements[0].childId = 'missing'; expect(() => validateBackup(orphan)).toThrow()
+    const repeated = data(); repeated.measurements.push({ ...repeated.measurements[0], id: 'b' }); expect(() => validateBackup(repeated)).toThrow()
+    const changed = data(); changed.measurements[0].height = 99; expect(() => validateBackup(changed)).toThrow()
+  })
+  it('多孩与头像：超过12个档案或非法头像拒绝；合法头像保留', () => {
+    expect(() => validateBackup({ ...data(), children: Array.from({ length: 13 }, (_, i) => ({ ...child, id: `c${i}` })), measurements: [] })).toThrow()
+    expect(() => validateBackup({ ...data(), children: [{ ...child, avatar: 'javascript:alert(1)' }] })).toThrow()
+    expect(validateBackup({ ...data(), children: [{ ...child, avatar: 'data:image/webp;base64,AAAA' }] }).children[0].avatar).toBe('data:image/webp;base64,AAAA')
+  })
+  it('可导入 v0.1（schema 1）备份：丢弃旧评分快照，转为原始记录', () => {
+    const r = makeMeasurement(child, input)
+    const { dayKey: _dayKey, source: _source, ...rest } = r
+    const legacy = { schema: 1, exportedAt: '2026-12-07T00:00:00.000Z', revision: 3, children: [child], measurements: [{ ...rest, monthKey: 'a:2026-06', standardId: 'WS/T 423-2022', algorithm: 'cn-table-bands-v1', scores: { height: { z: 0 } } }] }
+    const out = validateBackup(legacy)
+    expect(out.schema).toBe(2); expect(out.measurements[0].source).toBe('home'); expect(out.measurements[0].dayKey).toBe('a:2026-06-15'); expect(out.measurements[0]).not.toHaveProperty('scores')
+  })
+  it('备份内容比较不依赖字段顺序，revision 不同则不同', () => { const a = data(), b = structuredClone(a); b.exportedAt = new Date().toISOString(); b.measurements = b.measurements.map(m => Object.fromEntries(Object.entries(m).reverse()) as never); expect(sameData(a, b)).toBe(true); b.revision++; expect(sameData(a, b)).toBe(false) })
+})
+
+describe('ICS 提醒', () => {
+  it('不含孩子个人资料、本地时间、12次月提醒', () => { const file = reminderICS('2026-12-15', '08:00'); expect(file).toContain('DTSTART:20261215T080000\r\n'); expect(file).toContain('RRULE:FREQ=MONTHLY;COUNT=12'); expect(file.includes(child.name)).toBe(false) })
+})

@@ -4,6 +4,8 @@
 
 ## 本地运行
 
+**不要双击index.html，不能使用file://路径运行。** Windows可双击 [start-local.cmd](start-local.cmd) 自动打开开发入口；离线版体验双击 [start-preview.cmd](start-preview.cmd)。完整操作见 [中文使用手册](USER_GUIDE.md)，手机/PC支持状态见 [COMPATIBILITY.md](COMPATIBILITY.md)。
+
 需要 Node.js 22.18+（建议24 LTS）及 npm。首次安装依赖需要网络：
 
 ```powershell
@@ -44,6 +46,10 @@ npm run test:e2e     # 生产构建：离线重开/录入/下载验证/新浏览
 
 `npm run test:core` 使用 Node 自带 TypeScript 类型擦除生成临时运行模块，不是前端生产编译的替代品。完整验收还须通过 TypeScript、Vite、浏览器及真机检查。
 
+跨设备自动化覆盖桌面Chromium、Pixel 7安卓模拟和iPhone 13 WebKit模拟，首次需 `npx playwright install chromium webkit`。如使用电脑现有Chrome，可设置 `$env:PLAYWRIGHT_CHANNEL = 'chrome'` 后执行 `npm run test:e2e -- --project=chromium --project=android-chrome`；这不等于iOS Safari真机通过。
+
+专项验证GitHub Pages子路径：设置 `$env:BASE_PATH = '/growupZZZ/'` 和 `$env:TEST_PORT = '4274'` 后运行测试，完成后用 `Remove-Item Env:BASE_PATH,Env:TEST_PORT` 清理这两个进程环境变量。按原仓库名构建，不使用站点根路径的绝对资源地址。
+
 ## 数据安全与边界
 
 本地 IndexedDB 未额外加密。备份文件加密但口令无法找回，请独立保存。每次写入后要导出并验证最新备份，下一次测量前强制检查；仅发起下载不算完成。备份至少另存到一个独立设备。PWA安装、持久化授权不能代替备份。标准/算法版本不支持的备份会拒绝导入，不静默改算。
@@ -68,6 +74,6 @@ Remove-Item Env:BASE_PATH
 
 ## 文档
 
-[PRODUCT.md](PRODUCT.md) · [ROADMAP.md](ROADMAP.md) · [WIREFRAMES.md](WIREFRAMES.md) · [ACCEPTANCE.md](ACCEPTANCE.md) · [STANDARDS.md](STANDARDS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
+[USER_GUIDE.md](USER_GUIDE.md) · [COMPATIBILITY.md](COMPATIBILITY.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [PRODUCT.md](PRODUCT.md) · [ROADMAP.md](ROADMAP.md) · [WIREFRAMES.md](WIREFRAMES.md) · [ACCEPTANCE.md](ACCEPTANCE.md) · [STANDARDS.md](STANDARDS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 本项目参考 Child Growth Tracker 的功能组织，图形、界面与代码独立实现；不复用其素材、数据库或LMS参数。

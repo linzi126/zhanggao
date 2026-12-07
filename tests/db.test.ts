@@ -1,18 +1,54 @@
 import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { afterEach, describe, expect, it } from 'vitest'
-import { addChild, createDatabase, exportData, restoreBackup, saveMeasurement, state, verifyBackup } from '../src/db'
+import { addChild, createDatabase, exportData, restoreBackup, saveMeasurement, saveMeasurements, state, updateChild, verifyBackup } from '../src/db'
 import { makeMeasurement } from '../src/domain'
-const opened: ReturnType<typeof createDatabase>[] = []
-function database() { const db = createDatabase(`growup-test-${crypto.randomUUID()}`); opened.push(db); return db }
-const child = { id: 'a', name: 'test', sex: 'boy' as const, birthDate: '2023-06-15', createdAt: new Date().toISOString() }
-const record = (date = '2026-06-15') => makeMeasurement(child, { date, time: '08:00', device: 'test', posture: 'height', trials: [{ height: 97.5, weight: 14.6 }, { height: 97.6, weight: 14.5 }, { height: 97.4, weight: 14.7 }], notes: '' })
-afterEach(async () => { for (const db of opened.splice(0)) await db.delete() })
+import type { Child } from '../src/types'
+const opened: Dexie[] = []
+function database(name = `growup-test-${crypto.randomUUID()}`) { const db = createDatabase(name); opened.push(db); return db }
+// 虚构的双胞胎测试档案
+const child: Child = { id: 'a', name: 'test-a', sex: 'boy', birthDate: '2023-06-15', createdAt: new Date().toISOString() }
+const twin: Child = { ...child, id: 'b', name: 'test-b' }
+const record = (c: Child = child, date = '2026-06-15', h = 97.5) => makeMeasurement(c, { date, time: '08:00', source: 'home', device: 'test', posture: 'height', trials: [{ height: h, weight: 14.6 }, { height: h + 0.1, weight: 14.5 }, { height: h - 0.1, weight: 14.7 }], notes: '' })
+afterEach(async () => { for (const db of opened.splice(0)) { db.close(); await Dexie.delete(db.name) } })
+
 describe('IndexedDB 原子持久化与备份门槛', () => {
-  it('最多两个档案，第三个被拒绝', async () => { const db = database(); await addChild(child, db); await addChild({ ...child, id: 'b' }, db); await expect(addChild({ ...child, id: 'c' }, db)).rejects.toThrow('两个'); expect(await db.children.count()).toBe(2) })
+  it('不再限制两个档案（上限12）', async () => { const db = database(); for (const id of ['a', 'b', 'c']) await addChild({ ...child, id }, db); expect(await db.children.count()).toBe(3) })
   it('三次读数持久化，关闭重开仍在', async () => { const db = database(); await addChild(child, db); const r = record(); await saveMeasurement(r, db); db.close(); await db.open(); expect(await db.measurements.get(r.id)).toEqual(r) })
-  it('未验证备份阻止下一条，验证后解锁', async () => { const db = database(); await addChild(child, db); await saveMeasurement(record(), db); await expect(saveMeasurement(record('2026-07-15'), db)).rejects.toThrow('备份'); await verifyBackup(await exportData(db), db); await saveMeasurement(record('2026-07-15'), db); expect(await db.measurements.count()).toBe(2) })
-  it('同月重复不会覆盖，失败不增加revision', async () => { const db = database(); await addChild(child, db); await saveMeasurement(record(), db); await verifyBackup(await exportData(db), db); const before = await state(db); await expect(saveMeasurement(record('2026-06-20'), db)).rejects.toThrow('当月'); expect((await state(db)).revision).toBe(before.revision); expect(await db.measurements.count()).toBe(1) })
+  it('双胞胎同次测量一起保存；一条失败整批不写入', async () => {
+    const db = database(); await addChild(child, db); await addChild(twin, db)
+    await saveMeasurements([record(child), record(twin, '2026-06-15', 96.4)], db)
+    expect(await db.measurements.count()).toBe(2)
+    await verifyBackup(await exportData(db), db)
+    const before = (await state(db)).revision
+    await expect(saveMeasurements([record(child, '2026-07-15'), record(twin, '2026-06-15')], db)).rejects.toThrow('已有记录')
+    expect(await db.measurements.count()).toBe(2); expect((await state(db)).revision).toBe(before)
+  })
+  it('未验证备份阻止下一次录入，验证后解锁', async () => { const db = database(); await addChild(child, db); await saveMeasurement(record(), db); await expect(saveMeasurement(record(child, '2026-07-15'), db)).rejects.toThrow('备份'); await verifyBackup(await exportData(db), db); await saveMeasurement(record(child, '2026-07-15'), db); expect(await db.measurements.count()).toBe(2) })
+  it('同月可以有多条（如家庭测量+体检），同一天不可重复', async () => {
+    const db = database(); await addChild(child, db); await saveMeasurement(record(), db); await verifyBackup(await exportData(db), db)
+    await saveMeasurement(makeMeasurement(child, { date: '2026-06-20', time: '10:00', source: 'clinic', device: '健診', posture: 'height', trials: [{ height: 97.8, weight: 14.8 }], notes: '' }), db)
+    await verifyBackup(await exportData(db), db)
+    await expect(saveMeasurement(record(), db)).rejects.toThrow('已有记录')
+    expect(await db.measurements.count()).toBe(2)
+  })
+  it('编辑档案（头像）增加revision；生日改到测量之后被拒绝', async () => {
+    const db = database(); await addChild(child, db); await saveMeasurement(record(), db)
+    const rev = (await state(db)).revision
+    await updateChild({ ...child, avatar: 'data:image/webp;base64,AAAA' }, db)
+    expect((await db.children.get('a'))!.avatar).toBeTruthy(); expect((await state(db)).revision).toBe(rev + 1)
+    await expect(updateChild({ ...child, birthDate: '2026-07-01' }, db)).rejects.toThrow()
+  })
   it('旧备份不能标记最新版本已验证', async () => { const db = database(); await addChild(child, db); const old = await exportData(db); await saveMeasurement(record(), db); await expect(verifyBackup(old, db)).rejects.toThrow('最新') })
-  it('空数据库可恢复；错误备份不会损坏已有记录', async () => { const a = database(), b = database(); await addChild(child, a); await saveMeasurement(record(), a); const data = await exportData(a); await restoreBackup(data, b); expect((await state(b)).measurements[0]).toEqual(data.measurements[0]); await expect(restoreBackup({ ...data, schema: 2 } as never, b)).rejects.toThrow(); expect(await b.measurements.count()).toBe(1) })
-  it('覆盖本机前必须备份，整批原子恢复', async () => { const db = database(); await addChild(child, db); const empty = { schema: 1 as const, revision: 0, exportedAt: new Date().toISOString(), children: [], measurements: [] }; await expect(restoreBackup(empty, db)).rejects.toThrow('备份'); expect(await db.children.count()).toBe(1); await verifyBackup(await exportData(db), db); await restoreBackup(empty, db); expect(await db.children.count()).toBe(0) })
+  it('空数据库可恢复；错误备份不会损坏已有记录', async () => { const a = database(), b = database(); await addChild(child, a); await saveMeasurement(record(), a); const data = await exportData(a); await restoreBackup(data, b); expect((await state(b)).measurements[0]).toEqual(data.measurements[0]); await expect(restoreBackup({ ...data, schema: 9 } as never, b)).rejects.toThrow(); expect(await b.measurements.count()).toBe(1) })
+  it('覆盖本机前必须备份，整批原子恢复', async () => { const db = database(); await addChild(child, db); const empty = { schema: 2 as const, revision: 0, exportedAt: new Date().toISOString(), children: [], measurements: [] }; await expect(restoreBackup(empty, db)).rejects.toThrow('备份'); expect(await db.children.count()).toBe(1); await verifyBackup(await exportData(db), db); await restoreBackup(empty, db); expect(await db.children.count()).toBe(0) })
+  it('v1 数据库升级到 v2：去掉评分快照，月唯一改为日唯一', async () => {
+    const name = `growup-test-${crypto.randomUUID()}`
+    const v1 = new Dexie(name); v1.version(1).stores({ children: 'id,birthDate', measurements: 'id,childId,date,&monthKey', settings: 'key' })
+    const r = record()
+    const { dayKey: _d, source: _s, ...rest } = r
+    await v1.table('children').add(child); await v1.table('measurements').add({ ...rest, monthKey: 'a:2026-06', standardId: 'WS/T 423-2022', algorithm: 'cn-table-bands-v1', scores: {} }); v1.close()
+    const db = database(name); const m = await db.measurements.get(r.id)
+    expect(m!.dayKey).toBe('a:2026-06-15'); expect(m!.source).toBe('home'); expect(m).not.toHaveProperty('scores'); expect(m).not.toHaveProperty('monthKey')
+  })
 })
