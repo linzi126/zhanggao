@@ -18,7 +18,7 @@
 - 手机输入字号16px，减少iOS聚焦输入时自动放大页面。
 - Apple touch icon、标准192/512 PNG图标、manifest的相对start_url和scope。
 - 标准Web Crypto、IndexedDB和Service Worker，不依赖Chrome专有File System Access API。
-- 备份通过普通下载和系统文件选择器完成。取消自定义扩展名的强过滤，避免iOS文件选择器无法选回`.growup`文件；真正的格式/大小/密码学校验在读取后执行。
+- 备份通过普通下载和系统文件选择器完成。取消自定义扩展名的强过滤，避免 iOS 文件选择器无法选回 `.growup` 文件。应用读取后校验文件格式和加密内容。
 - 持久化存储申请不支持或未批准时提示，不把persist批准当作永久保留保证。
 - localStorage访问失败不阻止错误提示界面；数据库不可用时清楚告知不能保存。
 

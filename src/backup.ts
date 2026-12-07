@@ -1,13 +1,36 @@
 import type { BackupData, Child, Measurement, MeasurementSource } from './types'
 import { MAX_CHILDREN, validateParentHeight, localDate, makeMeasurement, parseDate, validateAvatar } from './domain'
 const ITERATIONS = 310_000
-const MAX_BYTES = 10 * 1024 * 1024
+// 转换块按 3 字节 / 4 字符对齐，避免大型备份生成整个密文大小的临时二进制字符串。
+const BASE64_BLOCK = 24 * 1024
+const MAX_CIVIL_OFFSET_MS = 14 * 60 * 60 * 1000
 const encoder = new TextEncoder()
 const fail = () => { throw new Error('备份格式无效、版本不支持或数据不完整') }
 function object(v: unknown): Record<string, unknown> { if (!v || typeof v !== 'object' || Array.isArray(v)) return fail(); return v as Record<string, unknown> }
 function text(v: unknown, max: number): string { if (typeof v !== 'string' || v.length > max) return fail(); return v }
-function b64(bytes: Uint8Array): string { let str = ''; for (const b of bytes) str += String.fromCharCode(b); return btoa(str) }
-function bytes(value: unknown, max: number): Uint8Array<ArrayBuffer> { const str = text(value, max); if (!/^[A-Za-z0-9+/]*={0,2}$/.test(str)) return fail(); try { return Uint8Array.from(atob(str), c => c.charCodeAt(0)) } catch { return fail() } }
+function b64(bytes: Uint8Array): string {
+  const chunks: string[] = []
+  for (let i = 0; i < bytes.length; i += BASE64_BLOCK) {
+    chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + BASE64_BLOCK))))
+  }
+  return chunks.join('')
+}
+function bytes(value: unknown, max = Infinity): Uint8Array<ArrayBuffer> {
+  const str = text(value, max)
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(str)) return fail()
+  const padding = str.endsWith('==') ? 2 : str.endsWith('=') ? 1 : 0
+  if (str.length % 4 === 1 || (padding && str.length % 4 !== 0)) return fail()
+  const encodedBlock = BASE64_BLOCK / 3 * 4
+  try {
+    const decoded = new Uint8Array(Math.floor((str.length - padding) * 3 / 4))
+    let offset = 0
+    for (let i = 0; i < str.length; i += encodedBlock) {
+      const chunk = atob(str.slice(i, i + encodedBlock))
+      for (let j = 0; j < chunk.length; j++) decoded[offset++] = chunk.charCodeAt(j)
+    }
+    return decoded
+  } catch { return fail() }
+}
 async function key(password: string, salt: Uint8Array<ArrayBuffer>) {
   if (password.length < 12 || password.length > 256) throw new Error('备份口令需12–256个字符，请独立保存；无法找回')
   const material = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveKey'])
@@ -19,16 +42,19 @@ async function key(password: string, salt: Uint8Array<ArrayBuffer>) {
  */
 export function validateBackup(value: unknown): BackupData {
   const data = object(value)
-  if ((data.schema !== 1 && data.schema !== 2) || !Number.isSafeInteger(data.revision) || Number(data.revision) < 0 || Number(data.revision) >= 1_000_000_000 || !Array.isArray(data.children) || data.children.length > MAX_CHILDREN || !Array.isArray(data.measurements) || data.measurements.length > 5000) return fail()
+  if ((data.schema !== 1 && data.schema !== 2) || !Number.isSafeInteger(data.revision) || Number(data.revision) < 0 || Number(data.revision) >= 1_000_000_000 || !Array.isArray(data.children) || data.children.length > MAX_CHILDREN || !Array.isArray(data.measurements)) return fail()
   const legacy = data.schema === 1
   const exportedAt = text(data.exportedAt, 40)
-  if (!Number.isFinite(Date.parse(exportedAt))) return fail()
+  // 出生日期是当地日历日期，导出时间采用 UTC。UTC+14 已进入的日期也可能是有效生日。
+  const latestExportDate = new Date(Date.parse(exportedAt) + MAX_CIVIL_OFFSET_MS)
+  if (!Number.isFinite(latestExportDate.getTime())) return fail()
+  const latestExportDay = latestExportDate.toISOString().slice(0, 10)
   const childIds = new Set<string>(), dayKeys = new Set<string>(), ids = new Set<string>()
   const children: Child[] = data.children.map(item => {
     const c = object(item)
     const id = text(c.id, 100), name = text(c.name, 24), birthDate = text(c.birthDate, 10), createdAt = text(c.createdAt, 40)
     parseDate(birthDate)
-    if (!id || !name.trim() || childIds.has(id) || !['boy', 'girl'].includes(String(c.sex)) || !Number.isFinite(Date.parse(createdAt)) || birthDate > localDate() || birthDate > exportedAt.slice(0, 10)) return fail()
+    if (!id || !name.trim() || childIds.has(id) || !['boy', 'girl'].includes(String(c.sex)) || !Number.isFinite(Date.parse(createdAt)) || birthDate > localDate() || birthDate > latestExportDay) return fail()
     let avatar: string | undefined, fatherHeight: number | undefined, motherHeight: number | undefined
     try { avatar = validateAvatar(c.avatar); fatherHeight = validateParentHeight(c.fatherHeight); motherHeight = validateParentHeight(c.motherHeight) } catch { return fail() }
     childIds.add(id)
@@ -54,12 +80,13 @@ export async function encryptBackup(data: BackupData, password: string): Promise
   return JSON.stringify({ format: 'growup', version: 1, kdf: 'PBKDF2-SHA256', iterations: ITERATIONS, cipher: 'AES-256-GCM', salt: b64(salt), iv: b64(iv), data: b64(new Uint8Array(encrypted)) })
 }
 export async function decryptBackup(file: string, password: string): Promise<BackupData> {
-  if (file.length > MAX_BYTES) throw new Error('备份不能超过10MB')
   let e: Record<string, unknown>
   try { e = object(JSON.parse(file)) } catch { return fail() }
   if (e.format !== 'growup' || e.version !== 1 || e.kdf !== 'PBKDF2-SHA256' || e.iterations !== ITERATIONS || e.cipher !== 'AES-256-GCM') return fail()
-  const salt = bytes(e.salt, 24), iv = bytes(e.iv, 16), cipher = bytes(e.data, MAX_BYTES)
-  if (salt.length !== 16 || iv.length !== 12 || cipher.length < 16) return fail()
+  const salt = bytes(e.salt, 24), iv = bytes(e.iv, 16)
+  if (salt.length !== 16 || iv.length !== 12) return fail()
+  const cipher = bytes(e.data)
+  if (cipher.length < 16) return fail()
   let plain: ArrayBuffer
   try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode('growup:1') }, await key(password, salt), cipher) } catch { throw new Error('口令错误或备份已损坏；现有数据没有改变') }
   try { return validateBackup(JSON.parse(new TextDecoder().decode(plain))) } catch { return fail() }

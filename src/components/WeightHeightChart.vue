@@ -80,8 +80,8 @@ function draw() {
   })
   // 横轴：围绕实测身高，缺数据时用表格范围
   const [ta, tb] = props.standard === 'cn' ? cnWfhRange(posture) : nowMonths.value < 72 ? [70, 120] : [101, 180]
-  const min = xs.length ? Math.max(ta * kx, Math.floor(Math.min(...xs) - 10 * kx)) : ta * kx
-  const max = xs.length ? Math.min(tb * kx, Math.ceil(Math.max(...xs) + 15 * kx)) : tb * kx
+  const min = xs.length ? Math.floor(Math.min(...xs) - 10 * kx) : ta * kx
+  const max = xs.length ? Math.ceil(Math.max(...xs) + 15 * kx) : tb * kx
   const top = 38 + Math.max(1, legendRows(legend, chart.getWidth())) * 20
   chart.setOption({
     animation: false, backgroundColor: 'transparent',

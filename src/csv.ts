@@ -2,10 +2,11 @@ import { localDate, makeMeasurement, MAX_CHILDREN, parseDate, postureFor, valida
 import type { Child, Measurement, MeasurementSource, Trial } from './types'
 
 /**
- * 开放 CSV 格式（UTF-8，首行表头）。每行一次测量；孩子按昵称匹配，新昵称需给出性别和出生日期。
+ * 开放 CSV 格式（UTF-8，首行表头）。每行一次测量，导出的 child_id 用于区分同名档案。
+ * 旧 CSV 按昵称及已填写的性别、出生日期匹配，新档案需填写性别和出生日期。
  * 长度单位可用 height_cm 或 height_in，体重可用 weight_kg 或 weight_lb（可混用）；三次读数列可选；头围 head_cm / head_in 可选。
  */
-export const CSV_HEADER = ['child', 'sex', 'birth_date', 'date', 'time', 'source', 'device', 'height_cm', 'weight_kg', 'bmi', 'head_cm', 'h1_cm', 'w1_kg', 'h2_cm', 'w2_kg', 'h3_cm', 'w3_kg', 'notes'] as const
+export const CSV_HEADER = ['child', 'sex', 'birth_date', 'date', 'time', 'source', 'device', 'height_cm', 'weight_kg', 'bmi', 'head_cm', 'h1_cm', 'w1_kg', 'h2_cm', 'w2_kg', 'h3_cm', 'w3_kg', 'notes', 'child_id'] as const
 const IN = 2.54, LB = 0.45359237
 
 function quote(v: string | number) {
@@ -20,7 +21,7 @@ export function toCsv(children: Child[], measurements: Measurement[]): string {
     const c = byId.get(m.childId)
     if (!c) continue
     const t = m.trials.length === 3 ? m.trials.flatMap(x => [x.height, x.weight]) : ['', '', '', '', '', '']
-    rows.push([c.name, c.sex, c.birthDate, m.date, m.time, m.source, m.device, m.height, m.weight, m.bmi.toFixed(2), m.head ?? '', ...t, m.notes])
+    rows.push([c.name, c.sex, c.birthDate, m.date, m.time, m.source, m.device, m.height, m.weight, m.bmi.toFixed(2), m.head ?? '', ...t, m.notes, c.id])
   }
   // 以 BOM 开头，方便 Excel 正确识别 UTF-8 中文
   return '﻿' + rows.map(r => r.map(quote).join(',')).join('\r\n') + '\r\n'
@@ -63,7 +64,7 @@ export function importCsv(text: string, existing: Child[], existingDayKeys: Set<
   if (rows.length < 2) throw new Error('CSV 没有数据行')
   const head = rows[0].map(h => h.trim().toLowerCase())
   const col = (...names: string[]) => names.map(n => head.indexOf(n)).find(i => i >= 0) ?? -1
-  const ci = { child: col('child', 'name', '孩子'), sex: col('sex', '性别'), birth: col('birth_date', '出生日期'), date: col('date', '日期'), time: col('time', '时间'), source: col('source', '来源'), device: col('device', '设备'), notes: col('notes', '备注') }
+  const ci = { child: col('child', 'name', '孩子'), id: col('child_id'), sex: col('sex', '性别'), birth: col('birth_date', '出生日期'), date: col('date', '日期'), time: col('time', '时间'), source: col('source', '来源'), device: col('device', '设备'), notes: col('notes', '备注') }
   const hCm = col('height_cm', '身高cm'), hIn = col('height_in'), wKg = col('weight_kg', '体重kg'), wLb = col('weight_lb'), headCm = col('head_cm', '头围cm'), headIn = col('head_in')
   if (ci.child < 0 || ci.date < 0 || (hCm < 0 && hIn < 0) || (wKg < 0 && wLb < 0)) throw new Error('CSV 表头至少需要 child、date、height_cm（或 height_in）、weight_kg（或 weight_lb）')
   const num = (row: string[], i: number, factor = 1) => { if (i < 0 || row[i] === undefined || row[i].trim() === '') return undefined; const v = Number(row[i].trim()); if (!Number.isFinite(v)) throw new Error(`“${row[i]}”不是数字`); return Math.round(v * factor * 100) / 100 }
@@ -71,7 +72,8 @@ export function importCsv(text: string, existing: Child[], existingDayKeys: Set<
   const weight = (row: string[], kg: number, lb: number) => num(row, kg) ?? num(row, lb, LB)
   const trialCols = [1, 2, 3].map(n => ({ h: col(`h${n}_cm`), hi: col(`h${n}_in`), w: col(`w${n}_kg`), wl: col(`w${n}_lb`) }))
 
-  const known = new Map(existing.map(c => [c.name, c]))
+  const knownById = new Map(existing.map(c => [c.id, c]))
+  const known = [...existing]
   const created: Child[] = [], out: Measurement[] = [], seen = new Set<string>()
   let skipped = 0
   rows.slice(1).forEach((row, k) => {
@@ -79,16 +81,25 @@ export function importCsv(text: string, existing: Child[], existingDayKeys: Set<
     try {
       const name = row[ci.child]?.trim()
       if (!name) throw new Error('缺少孩子昵称')
-      let child = known.get(name)
+      const id = row[ci.id]
+      if (id && (id.length > 100 || Object.hasOwn(Object.prototype, id))) throw new Error('child_id 无效')
+      const sexText = (row[ci.sex] ?? '').trim().toLowerCase()
+      const sex = ['boy', 'm', 'male', '男', '男孩'].includes(sexText) ? 'boy' : ['girl', 'f', 'female', '女', '女孩'].includes(sexText) ? 'girl' : undefined
+      if (sexText && !sex) throw new Error('sex 无效')
+      const birthDate = (row[ci.birth] ?? '').trim()
+      if (birthDate) parseDate(birthDate)
+      const matches = id ? [] : known.filter(c => c.name === name && (!sex || c.sex === sex) && (!birthDate || c.birthDate === birthDate))
+      if (matches.length > 1) throw new Error(`“${name}”对应多个档案，请填写性别和出生日期，或使用包含 child_id 的 CSV`)
+      let child = id ? knownById.get(id) : matches[0]
+      if (child && id && (child.name !== name || (sex && child.sex !== sex) || (birthDate && child.birthDate !== birthDate))) {
+        throw new Error(`“${name}”的资料与 child_id 对应档案不一致`)
+      }
       if (!child) {
-        const sexText = (row[ci.sex] ?? '').trim().toLowerCase()
-        const sex = ['boy', 'm', 'male', '男', '男孩'].includes(sexText) ? 'boy' : ['girl', 'f', 'female', '女', '女孩'].includes(sexText) ? 'girl' : null
-        const birthDate = (row[ci.birth] ?? '').trim()
         if (!sex || !birthDate) throw new Error(`新孩子“${name}”需要填写 sex 和 birth_date`)
-        child = { id: crypto.randomUUID(), name, sex, birthDate, createdAt: new Date().toISOString() }
+        child = { id: id || crypto.randomUUID(), name, sex, birthDate, createdAt: new Date().toISOString() }
         validateChild(child, today, false)
         if (existing.length + created.length >= MAX_CHILDREN) throw new Error(`最多${MAX_CHILDREN}个孩子`)
-        created.push(child); known.set(name, child)
+        created.push(child); known.push(child); knownById.set(child.id, child)
       }
       const date = row[ci.date].trim(); parseDate(date)
       const trials: Trial[] = []

@@ -94,7 +94,8 @@ function draw() {
   }
   // 标准段切换处（如中国标准7岁）画细竖线
   const boundaries = pack.segments.slice(1).map(s => s.fromMonth).filter(m => m > min && m < max)
-  if (boundaries.length) series[0].markLine = { silent: true, symbol: 'none', label: { formatter: '标准切换', color: muted, fontSize: 10, position: 'insideEndTop' }, lineStyle: { color: muted, type: 'dotted' }, data: boundaries.map(m => ({ xAxis: m / scale })) }
+  const firstReferenceLine = series[0]
+  if (boundaries.length && firstReferenceLine) firstReferenceLine.markLine = { silent: true, symbol: 'none', label: { formatter: '标准切换', color: muted, fontSize: 10, position: 'insideEndTop' }, lineStyle: { color: muted, type: 'dotted' }, data: boundaries.map(m => ({ xAxis: m / scale })) }
   const palette = props.dark ? childColors.dark : childColors.light
   props.series.forEach((s, i) => {
     const stroke = palette[i % palette.length]

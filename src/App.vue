@@ -67,6 +67,13 @@ const blankTrials = (n: number) => Array.from({ length: n }, () => ({ height: ''
 const headOpen = reactive<Record<string, boolean>>({})
 const entry = reactive({ date: today, time: '08:00', source: 'home' as MeasurementSource, device: '', notes: '' })
 const entryKids = reactive<Record<string, { include: boolean; trials: { height: Blank; weight: Blank }[]; head: Blank }>>({})
+const draftUnits = ref<UnitPrefs>()
+const entryUnits = computed(() => draftUnits.value ?? unitPrefs.value)
+const hasDraftReadings = computed(() => children.value.some(child => {
+  const kid = entryKids[child.id]
+  return kid && (kid.head !== '' || kid.trials.some(t => t.height !== '' || t.weight !== ''))
+}))
+const draftUsesPreviousUnits = computed(() => entryUnits.value.height !== unitPrefs.value.height || entryUnits.value.weight !== unitPrefs.value.weight)
 const trialCount = computed(() => entry.source === 'home' ? 3 : 1)
 const conditions = ref(false), password = ref(''), passwordConfirm = ref(''), pendingBackup = ref<BackupData>(), replaceText = ref(''), fileInput = ref<HTMLInputElement>(), fileName = ref('')
 const storageState = ref('尚未申请'), reminderDate = ref(today), reminderTime = ref('08:00')
@@ -120,7 +127,7 @@ function medianFor(id: string) {
   const kid = entryKids[id]
   if (!kid || kid.trials.some(t => t.height === '' || t.weight === '')) return null
   try {
-    const hs = kid.trials.map(t => toMetric('height', Number(t.height), unitPrefs.value)), ws = kid.trials.map(t => toMetric('weight', Number(t.weight), unitPrefs.value))
+    const hs = kid.trials.map(t => toMetric('height', Number(t.height), entryUnits.value)), ws = kid.trials.map(t => toMetric('weight', Number(t.weight), entryUnits.value))
     const height = hs.length === 3 ? median3(hs) : hs[0], weight = ws.length === 3 ? median3(ws) : ws[0]
     return { height, weight, bmi: weight / (height / 100) ** 2 }
   } catch { return null }
@@ -180,7 +187,7 @@ async function submitMeasurement() {
     if (entry.source === 'home' && !conditions.value) throw new Error('请先确认同一设备、同时段和规范体位')
     const batch = entryChildren.value.map(child => {
       const kid = entryKids[child.id]
-      try { return makeMeasurement(child, { ...entry, posture: postureFor(child.birthDate, entry.date), trials: kid.trials.map(t => ({ height: toMetric('height', Number(t.height), unitPrefs.value), weight: toMetric('weight', Number(t.weight), unitPrefs.value) })), head: kid.head === '' ? undefined : toMetric('head', Number(kid.head), unitPrefs.value) }) } catch (e) { throw new Error(`${child.name}：${e instanceof Error ? e.message : '数据无效'}`) }
+      try { return makeMeasurement(child, { ...entry, posture: postureFor(child.birthDate, entry.date), trials: kid.trials.map(t => ({ height: toMetric('height', Number(t.height), entryUnits.value), weight: toMetric('weight', Number(t.weight), entryUnits.value) })), head: kid.head === '' ? undefined : toMetric('head', Number(kid.head), entryUnits.value) }) } catch (e) { throw new Error(`${child.name}：${e instanceof Error ? e.message : '数据无效'}`) }
     })
     await saveMeasurements(batch); await refresh(); saved.value = true
     for (const child of entryChildren.value) { entryKids[child.id].trials = blankTrials(trialCount.value); entryKids[child.id].head = '' }
@@ -189,13 +196,24 @@ async function submitMeasurement() {
   })
 }
 async function exportBackup() { await run(async () => { if (demo.value) throw new Error('请退出示例后备份真实档案'); if (password.value !== passwordConfirm.value) throw new Error('两次口令不一致'); const data = await exportData(); const encrypted = await encryptBackup(data, password.value); download(encrypted, `growup-${today}-r${data.revision}.growup`); message.value = '已发起下载。请确认文件已保存，再选回该文件进行验证。尚未标记备份完成。' }) }
-async function readBackup(event: Event) { const input = event.target as HTMLInputElement; const file = input.files?.[0]; if (!file) return; await run(async () => { if (file.size > 10 * 1024 * 1024) throw new Error('备份不能超过10MB'); pendingBackup.value = undefined; const data = await decryptBackup(await file.text(), password.value); pendingBackup.value = data; fileName.value = file.name; replaceText.value = ''; restoreDialog.value?.showModal() }); input.value = '' }
+async function readBackup(event: Event) { const input = event.target as HTMLInputElement; const file = input.files?.[0]; if (!file) return; await run(async () => { pendingBackup.value = undefined; const data = await decryptBackup(await file.text(), password.value); pendingBackup.value = data; fileName.value = file.name; replaceText.value = ''; restoreDialog.value?.showModal() }); input.value = '' }
 async function verifyCurrent() { await run(async () => { if (!pendingBackup.value) return; await verifyBackup(pendingBackup.value); restoreDialog.value?.close(); pendingBackup.value = undefined; password.value = ''; passwordConfirm.value = ''; await refresh(); message.value = '备份已解密核对，包含本机全部最新档案与记录。请将文件另存一份。' }) }
 async function replaceData() { await run(async () => { if (!pendingBackup.value || replaceText.value !== '替换') throw new Error('请输入“替换”确认覆盖本机数据'); await restoreBackup(pendingBackup.value); restoreDialog.value?.close(); pendingBackup.value = undefined; password.value = ''; passwordConfirm.value = ''; await refresh(); message.value = '已原子恢复全部数据；孩子档案和原始测量已核对，评分按当前标准重新计算。' }) }
 async function requestStorage() { await run(async () => { if (!navigator.storage?.persist) { storageState.value = '此浏览器不支持申请，仍须备份'; return } storageState.value = await navigator.storage.persist() ? '已获准持久化存储' : '浏览器未批准，仍可本地使用；请务必备份' }) }
 function reminder() { try { download(reminderICS(reminderDate.value, reminderTime.value), 'growup-monthly.ics', 'text/calendar;charset=utf-8'); message.value = '已导出12次月度日历事件，请导入系统日历并确认提醒。日期29–31日在缺少该日的月份可能跳过，建议选1–28日。' } catch (e) { error.value = String(e) } }
 async function deleteRecord(record: Measurement) { if (demo.value) return; if (!confirm(`确认删除 ${record.date} 的记录？请保留包含原记录的已验证备份。删除后可重新录入更正。`)) return; await run(async () => { await removeMeasurement(record.id); await refresh(); message.value = '记录已删除。请备份当前状态后，再录入更正。' }) }
-async function showRecord(id: string) { const r = records.value.find(x => x.id === id); if (r && r.childId !== selected.value?.id) selectedId.value = r.childId; highlighted.value = id; await nextTick(); document.getElementById(`record-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
+async function showRecord(id: string) {
+  const record = records.value.find(r => r.id === id)
+  if (!record) return
+  selectedId.value = record.childId
+  tableTab.value = wfhTab.value ? 'weight' : metric.value
+  trendView.value = 'table'
+  highlighted.value = id
+  await nextTick()
+  const row = document.getElementById(`record-${id}`)
+  row?.focus({ preventScroll: true })
+  row?.scrollIntoView({ block: 'center' })
+}
 const csvInput = ref<HTMLInputElement>()
 function exportCsv() { if (demo.value) { error.value = '示例模式不导出'; return } download(toCsv(children.value, records.value), `growup-${today}.csv`, 'text/csv;charset=utf-8'); message.value = 'CSV 已导出（未加密）。请妥善保管。' }
 async function readCsv(event: Event) {
@@ -235,6 +253,9 @@ function updateSystemTheme(e: MediaQueryListEvent) { isSystemDark.value = e.matc
 watch([theme, dark], () => { document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'; store('growup-theme', theme.value) }, { immediate: true })
 watch(standardId, value => store('growup-standard', value))
 watch(unitPrefs, value => store('growup-units', JSON.stringify(value)), { deep: true })
+watch(hasDraftReadings, hasReadings => {
+  draftUnits.value = hasReadings ? { ...unitPrefs.value } : undefined
+}, { flush: 'sync' })
 // 新孩子默认加入本次录入；来源切换时调整读数行数
 watch(children, list => { for (const c of list) if (!entryKids[c.id]) entryKids[c.id] = { include: true, trials: blankTrials(trialCount.value), head: '' } }, { immediate: true })
 watch(trialCount, n => { for (const kid of Object.values(entryKids)) kid.trials = blankTrials(n) })
@@ -316,7 +337,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
               <WeightHeightChart v-if="wfhTab" ref="wfhChart" :series="trendSeries" :dark="dark && !printing" :standard="standardId" :line-mode="lineMode" :unit-prefs="unitPrefs" :today="today" @select="showRecord" />
               <GrowthChart v-else ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :compare-with="compareWith" :line-mode="lineMode" :show-projection="showProjection" :unit-prefs="unitPrefs" :projection-months="projectionMonths" :target="metric === 'height' && projectionMode === 'adult' && finalHeight.target ? finalHeight.target : undefined" :today="today" @select="showRecord" />
               <p v-if="!selectedRecords.length" class="chart-empty-note">还没有记录。添加测量后会出现在曲线上。</p>
-              <p class="chart-footnote">点击实测点查看日期、年龄和百分位；用下方滑杆调整缩放。<template v-if="showProjection">灰色粗线“生长预测”按近12个月平均Z值沿标准曲线延伸，表示“如果保持现在的位置”，不是诊断。</template><template v-if="standardView === 'both'">实线为{{ standard.name }}，虚线为{{ getStandard(compareWith!).name }}。</template></p>
+              <p class="chart-footnote">点击实测点打开记录详情。<template v-if="!wfhTab">用下方滑杆调整缩放。</template><template v-if="showProjection && !wfhTab">灰色粗线“生长预测”按近12个月平均Z值沿标准曲线延伸，表示“如果保持现在的位置”，不是诊断。</template><template v-if="standardView === 'both' && !wfhTab">实线为{{ standard.name }}，虚线为{{ getStandard(compareWith!).name }}。</template></p>
             </section>
             <section class="panel final-height">
               <div class="section-heading"><h2>最终身高预测</h2><button class="text-button no-print" @click="openChildDialog(selected)">{{ selected.fatherHeight || selected.motherHeight ? '修改父母身高' : '填写父母身高' }}</button></div>
@@ -355,12 +376,13 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
                 <label class="full-width">{{ entry.source === 'home' ? '设备标识' : '机构 / 场合' }}<input v-model="entry.device" maxlength="100" :placeholder="entry.source === 'home' ? '例如：客厅身高尺 + 白色电子秤' : '例如：3歳児健診 / 保育园体检'" required></label>
               </div>
               <p v-if="latest && entry.source === 'home'" class="form-hint">上次使用：{{ latest.device }} · {{ latest.time }}。尽量保持一致。</p>
+              <p v-if="draftUsesPreviousUnits" class="form-hint">当前草稿沿用填写时的单位（{{ entryUnits.height }} / {{ entryUnits.weight }}）。读数保存或清空后，新单位会用于下一份草稿。</p>
               <div v-for="child in entryChildren" :key="child.id" class="trial-table kid-block">
                 <div class="kid-block-title"><img v-if="child.avatar" :src="child.avatar" alt="" class="mini-avatar"><strong>{{ child.name }}</strong><span>{{ ageLabel(child) }} · {{ postureLabel(child) }}</span></div>
-                <div class="trial-header"><span>{{ entry.source === 'home' ? '连续三次' : '体检数值' }}</span><span>身长 / 身高 <small>{{ uo('height') }}</small></span><span>体重 <small>{{ uo('weight') }}</small></span></div>
-                <div v-for="(trial, i) in entryKids[child.id].trials" :key="i" class="trial-row"><span><b>0{{ i + 1 }}</b> {{ entry.source === 'home' ? `第${['一', '二', '三'][i]}次` : '数值' }}</span><input v-model.number="trial.height" :aria-label="`${child.name} 第${i + 1}次身高${unitPrefs.height === 'cm' ? '厘米' : '英寸'}`" type="number" inputmode="decimal" step="0.1" :min="unitPrefs.height === 'cm' ? 30 : 11.8" :max="unitPrefs.height === 'cm' ? 200 : 78.8" placeholder="0.0" required><input v-model.number="trial.weight" :aria-label="`${child.name} 第${i + 1}次体重${unitPrefs.weight === 'kg' ? '千克' : '磅'}`" type="number" inputmode="decimal" step="0.01" :min="unitPrefs.weight === 'kg' ? 1 : 2.2" :max="unitPrefs.weight === 'kg' ? 150 : 330" placeholder="0.0" required></div>
-                <div class="head-row"><button v-if="!headOpen[child.id] && entryKids[child.id].head === '' && !isUnderThree(child)" type="button" class="text-button" @click="headOpen[child.id] = true">＋ 头围（选填）</button><label v-else>头围 <span class="optional">选填 · {{ uo('head') }}</span><input v-model.number="entryKids[child.id].head" :aria-label="`${child.name} 头围${unitPrefs.height === 'cm' ? '厘米' : '英寸'}`" type="number" inputmode="decimal" step="0.1" :min="unitPrefs.height === 'cm' ? 25 : 9.9" :max="unitPrefs.height === 'cm' ? 65 : 25.6" placeholder="软尺经眉弓上缘、枕骨最突处绕头一周"></label></div>
-                <div v-if="entry.source === 'home'" class="trial-summary"><span>中位数</span><strong>{{ medianFor(child.id) ? fn('height', medianFor(child.id)!.height) : '—' }} <small>{{ uo('height') }}</small></strong><strong>{{ medianFor(child.id) ? fn('weight', medianFor(child.id)!.weight) : '—' }} <small>{{ uo('weight') }}</small></strong></div>
+                <div class="trial-header"><span>{{ entry.source === 'home' ? '连续三次' : '体检数值' }}</span><span>身长 / 身高 <small>{{ entryUnits.height }}</small></span><span>体重 <small>{{ entryUnits.weight }}</small></span></div>
+                <div v-for="(trial, i) in entryKids[child.id].trials" :key="i" class="trial-row"><span><b>0{{ i + 1 }}</b> {{ entry.source === 'home' ? `第${['一', '二', '三'][i]}次` : '数值' }}</span><input v-model.number="trial.height" :aria-label="`${child.name} 第${i + 1}次身高${entryUnits.height === 'cm' ? '厘米' : '英寸'}`" type="number" inputmode="decimal" step="0.1" :min="entryUnits.height === 'cm' ? 30 : 11.8" :max="entryUnits.height === 'cm' ? 200 : 78.8" placeholder="0.0" required><input v-model.number="trial.weight" :aria-label="`${child.name} 第${i + 1}次体重${entryUnits.weight === 'kg' ? '千克' : '磅'}`" type="number" inputmode="decimal" step="0.01" :min="entryUnits.weight === 'kg' ? 1 : 2.2" :max="entryUnits.weight === 'kg' ? 150 : 330" placeholder="0.0" required></div>
+                <div class="head-row"><button v-if="!headOpen[child.id] && entryKids[child.id].head === '' && !isUnderThree(child)" type="button" class="text-button" @click="headOpen[child.id] = true">＋ 头围（选填）</button><label v-else>头围 <span class="optional">选填 · {{ entryUnits.height }}</span><input v-model.number="entryKids[child.id].head" :aria-label="`${child.name} 头围${entryUnits.height === 'cm' ? '厘米' : '英寸'}`" type="number" inputmode="decimal" step="0.1" :min="entryUnits.height === 'cm' ? 25 : 9.9" :max="entryUnits.height === 'cm' ? 65 : 25.6" placeholder="软尺经眉弓上缘、枕骨最突处绕头一周"></label></div>
+                <div v-if="entry.source === 'home'" class="trial-summary"><span>中位数</span><strong>{{ displayNumber('height', medianFor(child.id)?.height, entryUnits) }} <small>{{ entryUnits.height }}</small></strong><strong>{{ displayNumber('weight', medianFor(child.id)?.weight, entryUnits) }} <small>{{ entryUnits.weight }}</small></strong></div>
               </div>
               <p v-if="!entryChildren.length" class="danger-text">请至少选择一个孩子。</p>
               <p v-if="entry.source === 'home'" class="form-hint">本应用质控：三次身高最大差≤0.5cm，体重最大差≤0.2kg（英制按换算后判断）。超出时先调整姿势或设备，再重测。</p>
@@ -383,7 +405,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
             <p class="form-hint">切换标准不会改动任何记录：只保存原始测量，百分位和Z值按所选标准实时计算。“核实中”的标准在原文数值录入并逐项核对前不参与评分。</p>
           </section>
           <div class="settings-grid"><section class="panel"><div class="section-heading"><h2>加密备份与恢复</h2><span :class="['pill', { 'warning-pill': needsBackup && !demo }]">{{ needsBackup && !demo ? '有新数据待备份' : '已验证 / 尚无数据' }}</span></div><p class="muted-text">设置至少12个字符的口令。文件使用 AES-256-GCM 加密，口令不会保存，也无法找回。</p><fieldset :disabled="busy || demo || !!databaseError"><label>备份口令<input v-model="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少12个字符，建议使用长口令"></label><label>再次输入口令（导出时必填）<input v-model="passwordConfirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="确认你的备份口令"></label><button class="button primary-button full-width" :disabled="!children.length" @click="exportBackup">1. 导出加密备份</button><p class="form-hint">确认文件已下载后，把刚导出的文件选回来验证。仅点击下载不会解除备份提醒。</p><input ref="fileInput" class="sr-only" type="file" aria-label="选择加密备份文件" @change="readBackup"><button class="button secondary-button full-width" @click="fileInput?.click()">2. 选择文件，验证或恢复</button></fieldset><p class="form-hint">恢复会替换本机全部档案和记录；有现有数据时，须先验证现有数据的备份。可导入旧版（v0.1）备份。建议加密文件在另一设备保留一份。</p><div class="security-note">备份文件加密（含头像）；IndexedDB中的本机记录未额外加密。请使用自己的设备和浏览器账号。</div></section>
-          <div class="settings-stack"><section class="panel"><h2>设备存储</h2><div class="storage-summary"><span>{{ children.length }} 个档案</span><span>{{ records.length }} 条记录</span><span>数据版本 r{{ revision }}</span></div><p class="muted-text">{{ storageState }}</p><button class="button secondary-button" :disabled="busy" @click="requestStorage">申请持久化存储</button><p class="form-hint">清除网站数据、卸载或更换浏览器可能丢失本机记录。持久化授权不能代替备份。</p></section><section class="panel"><h2>外观与单位</h2><label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><div class="form-grid"><label>身高单位<select v-model="unitPrefs.height" aria-label="身高单位"><option value="cm">厘米 cm</option><option value="in">英寸 in</option></select></label><label>体重单位<select v-model="unitPrefs.weight" aria-label="体重单位"><option value="kg">千克 kg</option><option value="lb">磅 lb</option></select></label></div><p class="form-hint">可混用（例如厘米 + 磅）。记录始终按厘米/千克保存，切换单位不改动数据。</p></section><section class="panel"><h2>CSV 导入 / 导出</h2><p class="muted-text">开放的 CSV 格式（UTF-8），可用 Excel 或其他成长记录软件打开。每行一次测量，含三次原始读数。CSV 不加密，请妥善保管。</p><button class="button secondary-button" :disabled="!records.length" @click="exportCsv">导出 CSV ↓</button> <input ref="csvInput" class="sr-only" type="file" accept=".csv,text/csv" aria-label="选择CSV文件" @change="readCsv"><button class="button secondary-button" :disabled="busy || demo" @click="csvInput?.click()">导入 CSV ↑</button><p class="form-hint">表头：child, sex, birth_date, date, time, source, device, height_cm（或 height_in）, weight_kg（或 weight_lb）, h1_cm…w3_kg, notes。新昵称会自动建档；同一孩子同一天已有记录的行会跳过；任何一行有误则整份不导入。</p></section><section class="panel"><h2>安装</h2><p class="form-hint">使用 HTTPS 打开后，可从浏览器菜单“安装应用”或“添加到主屏幕”。首次联网缓存完成后支持离线。</p></section></div>
+          <div class="settings-stack"><section class="panel"><h2>设备存储</h2><div class="storage-summary"><span>{{ children.length }} 个档案</span><span>{{ records.length }} 条记录</span><span>数据版本 r{{ revision }}</span></div><p class="muted-text">{{ storageState }}</p><button class="button secondary-button" :disabled="busy" @click="requestStorage">申请持久化存储</button><p class="form-hint">清除网站数据、卸载或更换浏览器可能丢失本机记录。持久化授权不能代替备份。</p></section><section class="panel"><h2>外观与单位</h2><label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><div class="form-grid"><label>身高单位<select v-model="unitPrefs.height" aria-label="身高单位"><option value="cm">厘米 cm</option><option value="in">英寸 in</option></select></label><label>体重单位<select v-model="unitPrefs.weight" aria-label="体重单位"><option value="kg">千克 kg</option><option value="lb">磅 lb</option></select></label></div><p class="form-hint">可混用（例如厘米 + 磅）。记录始终按厘米/千克保存，切换单位不改动数据。</p></section><section class="panel"><h2>CSV 导入 / 导出</h2><p class="muted-text">开放的 CSV 格式（UTF-8），可用 Excel 或其他成长记录软件打开。每行一次测量，含三次原始读数。CSV 不加密，请妥善保管。</p><button class="button secondary-button" :disabled="!records.length" @click="exportCsv">导出 CSV ↓</button> <input ref="csvInput" class="sr-only" type="file" accept=".csv,text/csv" aria-label="选择CSV文件" @change="readCsv"><button class="button secondary-button" :disabled="busy || demo" @click="csvInput?.click()">导入 CSV ↑</button><p class="form-hint">表头：child, child_id（可选）, sex, birth_date, date, time, source, device, height_cm（或 height_in）, weight_kg（或 weight_lb）, h1_cm…w3_kg, notes。同昵称档案按 ID 或性别和生日匹配；新档案可自动建立；同一孩子同一天已有记录的行会跳过；任何一行有误则整份不导入。</p></section><section class="panel"><h2>安装</h2><p class="form-hint">使用 HTTPS 打开后，可从浏览器菜单“安装应用”或“添加到主屏幕”。首次联网缓存完成后支持离线。</p></section></div>
           <section class="panel"><div class="section-heading"><h2>每月测量提醒</h2><span class="pill">日历文件</span></div><p class="muted-text">导入系统日历后提醒，不依赖网页后台运行。建议选择每月1–28日。</p><div class="form-grid"><label>首次提醒日期<input v-model="reminderDate" type="date" :min="today"></label><label>本地时间<input v-model="reminderTime" type="time"></label></div><button class="button secondary-button" @click="reminder">导出12个月 ICS 提醒 ↗</button><p class="form-hint">日历事件不包含孩子姓名或测量数据。导入后的提醒权限由日历应用管理。</p></section></div>
         </template>
         <footer class="main-footer"><span>佐佐佑佑长高记 · 每个孩子都有自己的节奏</span><span>家庭记录，非诊断工具</span></footer>
