@@ -2,76 +2,108 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
-import { AriaComponent, DataZoomComponent, GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
+import { AriaComponent, GridComponent, LegendComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { ageMonthsExact, ageText, metricLabels, units } from '../domain'
-import { curve, getStandard, projection, referenceLines, score, type LineMode, type StandardId } from '../standards'
+import { curve, getStandard, projection, score, type LineMode, type StandardId } from '../standards'
 import type { Child, Measurement, Metric } from '../types'
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, DataZoomComponent, AriaComponent, MarkLineComponent, CanvasRenderer])
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, MarkLineComponent, CanvasRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
-const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string }>(), { lineMode: 'percentile', showProjection: false })
+const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean }>(), { lineMode: 'percentile', showProjection: false, zoomable: true })
 const emit = defineEmits<{ select: [id: string] }>()
 const root = ref<HTMLDivElement>()
+const zoom = ref(0)
 let chart: echarts.ECharts | undefined
 let observer: ResizeObserver | undefined
 
-const childColors = ['#2e8875', '#bf815d', '#5b6fb5', '#a15c8f']
+/** 成对的参考线（上下同色），配色与参考应用一致：外侧红、向内橙/黄、绿，中位深绿 */
+interface Band { label: string; z: number[]; light: string; dark: string; width: number }
+const bands: Record<LineMode, Band[]> = {
+  percentile: [
+    { label: '3/97%', z: [-1.880794, 1.880794], light: '#a50f2a', dark: '#f9a03f', width: 1.6 },
+    { label: '5/95%', z: [-1.644854, 1.644854], light: '#e5533a', dark: '#e8685a', width: 1.6 },
+    { label: '10/90%', z: [-1.281552, 1.281552], light: '#f8b062', dark: '#c4378f', width: 1.6 },
+    { label: '25/75%', z: [-0.67449, 0.67449], light: '#66bd63', dark: '#8a2be2', width: 1.6 },
+    { label: '50%', z: [0], light: '#11693a', dark: '#5b5bff', width: 1.8 },
+  ],
+  z: [
+    { label: 'Z = ±3', z: [-3, 3], light: '#a50f2a', dark: '#f9a03f', width: 1.6 },
+    { label: 'Z = ±2', z: [-2, 2], light: '#e5533a', dark: '#e8685a', width: 1.6 },
+    { label: 'Z = ±1', z: [-1, 1], light: '#66bd63', dark: '#8a2be2', width: 1.6 },
+    { label: 'Z = 0', z: [0], light: '#11693a', dark: '#5b5bff', width: 1.8 },
+  ],
+}
+const childColors = { light: ['#111111', '#4d4d4d', '#1f4e9c', '#7a3e9d'], dark: ['#e0e0e0', '#a8a8a8', '#8fb4ff', '#d7a6f2'] }
 const childSymbols = ['circle', 'rect', 'triangle', 'diamond']
-// 参考线用中性色（P50 灰、外侧渐暖），孩子用饱和色，避免把P50误认成孩子的曲线
-const lineColors = ['#8f9a94', '#b9c4bd', '#cbb9a8', '#d6a07a']
 const reference = computed(() => props.series[0]?.child)
 const mixedSex = computed(() => props.series.some(s => s.child.sex !== reference.value?.sex))
 
+/** 横轴范围：从出生开始到“现在”（或延续参考末端）之后，缩放滑杆把左端向最近的记录收拢 */
 function xRange() {
   const ages = props.series.flatMap(s => s.records.map(r => ageMonthsExact(s.child.birthDate, r.date)))
   const now = props.series.map(s => ageMonthsExact(s.child.birthDate, props.today))
-  const all = [...ages, ...now]
-  if (!all.length) return { min: 0, max: 12 }
-  const min = Math.max(0, Math.min(...all) - (ages.length ? 2 : 6))
-  const max = Math.max(...all) + (props.showProjection ? 12 : ages.length ? 3 : 6)
-  return { min, max: Math.max(max, min + 6) }
+  const latest = Math.max(...ages, ...now, 1)
+  const end = latest + (props.showProjection ? 12 : 3)
+  const max = end > 36 ? Math.ceil(end / 12) * 12 : Math.ceil(end / 3) * 3
+  const first = ages.length ? Math.min(...ages) : latest
+  const tightest = Math.max(0, Math.min(first, latest - 6) - 3)
+  const min = tightest * (zoom.value / 100)
+  return { min, max }
 }
 
 function draw() {
   if (!chart || !reference.value) return
   const sex = reference.value.sex
   const { min, max } = xRange()
-  const color = props.dark ? '#b8c9c3' : '#64746d'
+  const years = max - min > 24
+  const scale = years ? 12 : 1
+  const ink = props.dark ? '#e6e6ee' : '#1b1b1f'
+  const muted = props.dark ? '#b9b9c6' : '#45464f'
   const pack = getStandard(props.standard)
-  const series: LineSeriesOption[] = referenceLines[props.lineMode].map(line => ({
-    name: line.label, type: 'line', showSymbol: false, silent: true, smooth: false, connectNulls: false,
-    data: curve(props.standard, sex, props.metric, line.z, min - 1, max + 1).map(([age, v]) => [age / 12, v === null ? null : Number(v.toFixed(2))]),
-    color: lineColors[line.weight], itemStyle: { color: lineColors[line.weight] },
-    lineStyle: { color: lineColors[line.weight], width: line.weight === 0 ? 1.6 : 1, type: line.weight === 0 ? 'solid' : 'dashed' },
-    emphasis: { disabled: true }, tooltip: { show: false }, z: 1,
-  }))
-  // 标准段切换处画竖线，提示前后来自不同标准
+  const series: LineSeriesOption[] = []
+  for (const band of bands[props.lineMode]) {
+    for (const z of band.z) {
+      series.push({
+        name: band.label, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true,
+        data: curve(props.standard, sex, props.metric, z, min, max).map(([age, v]) => [age / scale, v === null ? null : Number(v.toFixed(2))]),
+        color: props.dark ? band.dark : band.light,
+        lineStyle: { width: band.width }, emphasis: { disabled: true }, tooltip: { show: false }, z: 1,
+      })
+    }
+  }
+  // 标准段切换处（如中国标准7岁）画细竖线
   const boundaries = pack.segments.slice(1).map(s => s.fromMonth).filter(m => m > min && m < max)
-  if (boundaries.length) series[0].markLine = { silent: true, symbol: 'none', label: { formatter: '标准切换', color, fontSize: 10 }, lineStyle: { color, type: 'dotted' }, data: boundaries.map(m => ({ xAxis: m / 12 })) }
+  if (boundaries.length) series[0].markLine = { silent: true, symbol: 'none', label: { formatter: '标准切换', color: muted, fontSize: 10, position: 'insideEndTop' }, lineStyle: { color: muted, type: 'dotted' }, data: boundaries.map(m => ({ xAxis: m / scale })) }
+  const palette = props.dark ? childColors.dark : childColors.light
   props.series.forEach((s, i) => {
-    const stroke = childColors[i % childColors.length]
+    const stroke = palette[i % palette.length]
     const points = [...s.records].sort((a, b) => a.date.localeCompare(b.date)).map(r => {
       const age = ageMonthsExact(s.child.birthDate, r.date)
       const sc = score(props.standard, s.child.sex, props.metric, age, r[props.metric])
-      return { value: [age / 12, Number(r[props.metric].toFixed(2))], recordId: r.id, childId: s.child.id, tip: `${s.child.name}\n${r.date} · ${ageText(s.child.birthDate, r.date)}\n${r[props.metric].toFixed(1)} ${units[props.metric]}${sc.z === null ? `\n${sc.reason ?? ''}` : `\n${sc.percentileLabel} · Z ${sc.zLabel}`}${r.source === 'clinic' ? '\n体检记录' : ''}` }
-    })
-    series.push({ name: s.child.name, type: 'line', data: points, color: stroke, symbol: childSymbols[i % childSymbols.length], symbolSize: 9, lineStyle: { color: stroke, width: 3 }, itemStyle: { color: stroke, borderColor: props.dark ? '#172822' : '#fff', borderWidth: 2 }, z: 5 })
+      const rank = sc.z === null ? (sc.reason ?? '') : props.lineMode === 'percentile' ? `${sc.percentileLabel.replace(/^P/, '')} %` : `Z = ${sc.zLabel}`
+      return { value: [age / scale, Number(r[props.metric].toFixed(2))], recordId: r.id, tip: `${s.child.name}\n${r.date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日')}\n${ageText(s.child.birthDate, r.date)}\n${r[props.metric].toFixed(1)} ${units[props.metric]}\n${rank}${r.source === 'clinic' ? '\n体检记录' : ''}` }
+    }).filter(p => p.value[0] * scale >= min - 0.5)
     if (props.showProjection) {
       const proj = projection(props.standard, s.child.sex, props.metric, s.records.map(r => ({ age: ageMonthsExact(s.child.birthDate, r.date), value: r[props.metric] })))
-      if (proj) series.push({ name: `${s.child.name} 延续参考`, type: 'line', showSymbol: false, silent: true, data: proj.points.map(p => [p.age / 12, Number(p.value.toFixed(2))]), lineStyle: { color: stroke, width: 2, type: [6, 4], opacity: 0.7 }, tooltip: { show: false }, z: 4 })
+      if (proj) series.push({ name: `${s.child.name} 生长预测`, type: 'line', showSymbol: false, silent: true, smooth: true, data: proj.points.map(p => [p.age / scale, Number(p.value.toFixed(2))]), lineStyle: { color: props.dark ? '#9a9a9a' : '#8a8a8a', width: 7, opacity: 0.55, cap: 'round' }, tooltip: { show: false }, z: 2 })
     }
+    series.push({ name: s.child.name, type: 'line', data: points, smooth: true, color: stroke, symbol: childSymbols[i % childSymbols.length], symbolSize: 10, lineStyle: { color: stroke, width: 3 }, itemStyle: { color: stroke }, z: 5 })
   })
+  const kind = props.lineMode === 'percentile' ? '' : ' Z值'
   chart.setOption({
     animation: false,
     backgroundColor: 'transparent',
-    aria: { enabled: true, description: `${props.series.map(s => s.child.name).join('、')}的${metricLabels[props.metric]}随年龄变化，参考线为${pack.name}${reference.value.sex === 'boy' ? '男童' : '女童'}${props.lineMode === 'percentile' ? '百分位' : 'Z值'}曲线。精确数值见下方表格。` },
-    grid: { left: 54, right: 28, top: 56, bottom: 64 },
-    legend: { top: 0, textStyle: { color, fontSize: 11 }, itemWidth: 16, itemHeight: 8, data: series.map(s => s.name as string).filter(n => !n.endsWith('延续参考')) },
-    tooltip: { trigger: 'item', renderMode: 'richText', formatter: (p: unknown) => (p as { data: { tip?: string } }).data?.tip ?? '' },
-    xAxis: { type: 'value', min: min / 12, max: max / 12, name: '年龄（岁）', nameLocation: 'middle', nameGap: 28, nameTextStyle: { color }, axisLabel: { color, formatter: (v: number) => Number.isInteger(v) ? `${v}岁` : `${Math.floor(v)}岁${Math.round((v % 1) * 12)}月` }, axisLine: { lineStyle: { color: props.dark ? '#3e5149' : '#d8e1d8' } }, splitLine: { show: false } },
-    yAxis: { type: 'value', scale: true, name: units[props.metric], nameTextStyle: { color }, axisLabel: { color }, splitLine: { lineStyle: { color: props.dark ? '#30463b' : '#e9eee7', type: 'dashed' } } },
-    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 14, bottom: 8, borderColor: 'transparent', fillerColor: '#85b3a433', textStyle: { color }, showDetail: false }],
+    aria: { enabled: true, description: `${props.series.map(s => s.child.name).join('、')}的${metricLabels[props.metric]}随年龄变化，参考线为${pack.name}${sex === 'boy' ? '男童' : '女童'}${props.lineMode === 'percentile' ? '百分位' : 'Z值'}曲线。精确数值见表格。` },
+    title: { text: `${pack.name}${metricLabels[props.metric]}${kind}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 } },
+    legend: [
+      { top: 26, left: 'center', data: bands[props.lineMode].map(b => b.label), icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 12, textStyle: { color: ink, fontSize: 12 } },
+      { orient: 'vertical', top: 66, left: 66, data: props.series.map((s, i) => ({ name: s.child.name, icon: childSymbols[i % childSymbols.length] })), itemWidth: 10, itemHeight: 10, textStyle: { color: ink, fontSize: 13 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', padding: [4, 6] },
+    ],
+    grid: { left: 58, right: 18, top: 58, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5, backgroundColor: 'transparent' },
+    tooltip: { trigger: 'item', renderMode: 'richText', backgroundColor: props.dark ? '#2b2b31' : '#f0eff4', borderWidth: 0, padding: [10, 14], textStyle: { color: props.dark ? '#e6e6ee' : '#3a3a40', fontSize: 13, lineHeight: 20 }, formatter: (p: unknown) => (p as { data: { tip?: string } }).data?.tip ?? '' },
+    xAxis: { type: 'value', min: min / scale, max: max / scale, minInterval: 1, name: years ? '年龄（岁）' : '年龄（月）', nameLocation: 'middle', nameGap: 26, nameTextStyle: { color: ink, fontSize: 13 }, axisLabel: { color: muted, formatter: (v: number) => Number.isInteger(v) ? String(v) : '' }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
+    yAxis: { type: 'value', scale: true, name: `${metricLabels[props.metric]}（${units[props.metric]}）`, nameLocation: 'middle', nameGap: 38, nameTextStyle: { color: ink, fontSize: 13, fontWeight: 600 }, axisLabel: { color: muted }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
     series,
   }, true)
 }
@@ -79,7 +111,7 @@ function draw() {
 /** 导出当前图表为 PNG（2倍像素，带背景色），用于分享或放进成长记录册 */
 function saveImage(filename: string) {
   if (!chart) return
-  const url = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: props.dark ? '#172822' : '#ffffff' })
+  const url = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: props.dark ? '#121215' : '#fbf9fe' })
   const a = document.createElement('a'); a.href = url; a.download = filename; a.click()
 }
 defineExpose({ saveImage })
@@ -90,12 +122,23 @@ onMounted(() => {
   observer = new ResizeObserver(() => chart?.resize()); observer.observe(root.value!)
   draw()
 })
-watch(() => [props.series, props.metric, props.dark, props.standard, props.lineMode, props.showProjection, props.today], draw, { deep: true })
+watch(() => [props.series, props.metric, props.dark, props.standard, props.lineMode, props.showProjection, props.today, zoom.value], draw, { deep: true })
 onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 <template>
-  <div>
-    <div ref="root" class="growth-chart" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的${metricLabels[metric]}曲线，可在下方表格查看精确记录`"></div>
-    <p v-if="mixedSex" class="chart-footnote">参考线按 {{ reference?.name }} 的生理性别绘制；其他孩子的评分仍按各自性别计算。</p>
+  <div :class="['growth-chart-wrap', { dark }]">
+    <div ref="root" class="growth-chart" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的${metricLabels[metric]}曲线，可在表格查看精确记录`"></div>
+    <label v-if="zoomable" class="zoom-control no-print"><input v-model.number="zoom" type="range" min="0" max="100" step="1" aria-label="调整缩放"><span>调整缩放</span></label>
+    <p v-if="mixedSex" class="chart-footnote">参考线按 {{ reference?.name }} 的生理性别绘制；其他孩子的百分位仍按各自性别计算。</p>
   </div>
 </template>
+<style scoped>
+.growth-chart-wrap { background: #fbf9fe; border-radius: 10px; padding: 14px 8px 10px; }
+.growth-chart-wrap.dark { background: #121215; }
+.growth-chart-wrap .growth-chart { height: 520px; }
+.zoom-control { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 10px auto 0; width: min(420px, 86%); font-size: 13px; font-weight: 500; color: #1b1b1f; }
+.dark .zoom-control { color: #e6e6ee; }
+.zoom-control input { width: 100%; margin: 0; min-height: 0; padding: 0; border: 0; background: transparent; accent-color: #545f9c; }
+@media (max-width: 760px) { .growth-chart-wrap .growth-chart { height: 460px; } }
+@media print { .growth-chart-wrap { background: #fff; } .growth-chart-wrap .growth-chart { height: 380px; } }
+</style>
