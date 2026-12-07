@@ -28,32 +28,46 @@ const nowMonths = computed(() => reference.value ? ageMonths(reference.value.bir
 const note = ref('')
 const cnBands = {
   percentile: [
-    { label: '3/97%', z: [percentileZ[3], percentileZ[97]], light: '#a50f2a', dark: '#f9a03f' },
-    { label: '10/90%', z: [percentileZ[10], percentileZ[90]], light: '#f8b062', dark: '#c4378f' },
-    { label: '25/75%', z: [percentileZ[25], percentileZ[75]], light: '#66bd63', dark: '#8a2be2' },
-    { label: '50%', z: [0], light: '#11693a', dark: '#5b5bff' },
+    { label: '正常上下限', z: [percentileZ[3], percentileZ[97]], light: '#a50f2a', dark: '#f9a03f' },
+    { label: '中等范围', z: [percentileZ[25], percentileZ[75]], light: '#66bd63', dark: '#8a2be2' },
+    { label: '平均水平', z: [0], light: '#11693a', dark: '#5b5bff' },
   ],
   z: [
-    { label: 'Z = ±3', z: [-3, 3], light: '#a50f2a', dark: '#f9a03f' },
-    { label: 'Z = ±2', z: [-2, 2], light: '#e5533a', dark: '#e8685a' },
-    { label: 'Z = ±1', z: [-1, 1], light: '#66bd63', dark: '#8a2be2' },
-    { label: 'Z = 0', z: [0], light: '#11693a', dark: '#5b5bff' },
+    { label: '±3个标准差', z: [-3, 3], light: '#6d0a1c', dark: '#ffd27f' },
+    { label: '正常上下限（±2）', z: [-2, 2], light: '#a50f2a', dark: '#f9a03f' },
+    { label: '±1个标准差', z: [-1, 1], light: '#66bd63', dark: '#8a2be2' },
+    { label: '平均水平', z: [0], light: '#11693a', dark: '#5b5bff' },
   ],
 }
 const obesityColors: Record<number, [string, string]> = { [-20]: ['#a50f2a', '#f9a03f'], [-15]: ['#f8b062', '#c4378f'], 0: ['#11693a', '#5b5bff'], 15: ['#f8b062', '#c4378f'], 20: ['#e5533a', '#e8685a'], 30: ['#a50f2a', '#f9a03f'], 50: ['#6d0a1c', '#ffd27f'] }
+/** 日本肥満度各条线的中文名称（与 wfh.ts 的判定一致：幼児 ±15/20/30，学童 ±20/30/50） */
+function obesityName(kind: 'preschool' | 'school', d: number) {
+  if (kind === 'preschool') return d >= 30 ? '肥胖' : d >= 20 ? '偏胖' : d >= 15 ? '略胖' : d <= -20 ? '明显偏瘦' : '偏瘦'
+  return d >= 50 ? '重度肥胖' : d >= 30 ? '中度肥胖' : d >= 20 ? '轻度肥胖' : '偏瘦'
+}
 /** 图上几种线的意思（颜色与图中一致） */
 const lineKey = computed(() => {
   const i = props.dark ? 1 : 0
   if (props.standard !== 'cn') return [
     { color: obesityColors[0][i], text: '中间「标准体重」线：同身高孩子的标准体重' },
-    { color: obesityColors[15][i], text: '上学前 ±15%、上学后 ±20% 两条线之间：体型正常（日本肥満度判定）' },
+    { color: obesityColors[15][i], text: '上学前“略胖 +15%”与“偏瘦 −15%”之间、上学后“轻度肥胖 +20%”与“偏瘦 −20%”之间：体型正常（日本肥満度判定）' },
     { color: '', text: '往上越远越偏胖，往下越远越偏瘦。' },
   ]
-  const set = cnBands[props.lineMode], edge = props.lineMode === 'percentile' ? set[0] : set[1], mid = set[set.length - 1]
+  const pick = (b: { light: string; dark: string }) => props.dark ? b.dark : b.light
+  if (props.lineMode === 'percentile') {
+    const [edge, mid, avg] = cnBands.percentile
+    return [
+      { color: pick(avg), text: '平均水平：同身高孩子的平均体重（第50百分位）' },
+      { color: pick(mid), text: '中等范围：两条线之间体重“中等”（第25–75百分位）' },
+      { color: pick(edge), text: '正常上下限：两条线之间都算正常；高于上线偏胖，低于下线偏瘦（第3、97百分位）' },
+    ]
+  }
+  const [far, edge, near, avg] = cnBands.z
   return [
-    { color: props.dark ? mid.dark : mid.light, text: '中间这条：同身高孩子的平均体重' },
-    { color: props.dark ? edge.dark : edge.light, text: `${props.lineMode === 'percentile' ? '最外面两条' : '“Z = ±2”两条'}：正常范围的下限和上限，点在两条线中间就是正常` },
-    { color: '', text: '点在上方偏胖，在下方偏瘦。' },
+    { color: pick(avg), text: '平均水平：同身高孩子的平均体重（Z = 0）' },
+    { color: pick(near), text: '±1个标准差：约68%的孩子在这两条线之间' },
+    { color: pick(edge), text: '正常上下限（±2个标准差）：线内都算正常；高于上线偏胖，低于下线偏瘦' },
+    { color: pick(far), text: '±3个标准差：明显偏离，建议咨询医生' },
   ]
 })
 
@@ -73,7 +87,7 @@ function draw() {
   if (props.standard === 'cn') {
     note.value = nowMonths.value >= 84 ? 'WS/T 423 身高别体重适用于7岁以下；超出范围时只显示实测点。' : `${posture === 'length' ? '0–2岁 身长别体重（附录A.5/A.6）' : '2–7岁 身高别体重（附录A.7/A.8）'}；每个记录按测量时的年龄选表评分。`
     if (nowMonths.value < 84) for (const band of cnBands[props.lineMode]) {
-      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, lineStyle: { width: band.label.includes('50') || band.label.endsWith('0') ? 1.8 : 1.6 }, emphasis: { disabled: true } })
+      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, lineStyle: { width: band.label === '平均水平' ? 2 : 1.6 }, emphasis: { disabled: true } })
       legend.push(band.label)
     }
   } else {
@@ -81,7 +95,7 @@ function draw() {
     const kind = nowMonths.value < 72 ? 'preschool' : 'school'
     note.value = std ? (kind === 'preschool' ? '日本：幼児 性別身長別標準体重（1–6岁，身高70–120cm）的肥満度线。' : `日本：村田式 ${Math.floor(nowMonths.value / 12)}岁 年龄别身长别标准体重的肥満度线。`) : '日本肥満度适用于1岁–17岁6个月。'
     if (std) for (const d of obesityLines[kind]) {
-      const label = d === 0 ? '标准体重' : `肥満度 ${d > 0 ? '+' : ''}${d}%`
+      const label = d === 0 ? '标准体重' : `${obesityName(kind, d)} ${d > 0 ? '+' : '−'}${Math.abs(d)}%`
       series.push({ name: label, type: 'line', showSymbol: false, silent: true, smooth: true, data: jpObesityCurve(sex, nowMonths.value, d).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: obesityColors[d][props.dark ? 1 : 0], lineStyle: { width: d === 0 ? 1.8 : 1.6 }, emphasis: { disabled: true } })
       legend.push(label)
     }

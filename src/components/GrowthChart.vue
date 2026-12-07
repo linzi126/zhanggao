@@ -18,32 +18,45 @@ const zoom = ref(0)
 let chart: echarts.ECharts | undefined
 let observer: ResizeObserver | undefined
 
-/** 成对的参考线（上下同色），配色与参考应用一致：外侧红、向内橙/黄、绿，中位深绿 */
+/**
+ * 成对的参考线（上下同色），用中文名称。百分位按儿童保健常用的“五等级百分位法”只画 P3/P97、P25/P75、P50：
+ * P3–P97 之间为正常范围，P25–P75 之间为“中等”，线外为“偏下/偏上”，与图下的文字结论一一对应。
+ */
 interface Band { label: string; z: number[]; light: string; dark: string; width: number }
 const bands: Record<LineMode, Band[]> = {
   percentile: [
-    { label: '3/97%', z: [-1.880794, 1.880794], light: '#a50f2a', dark: '#f9a03f', width: 1.6 },
-    { label: '5/95%', z: [-1.644854, 1.644854], light: '#e5533a', dark: '#e8685a', width: 1.6 },
-    { label: '10/90%', z: [-1.281552, 1.281552], light: '#f8b062', dark: '#c4378f', width: 1.6 },
-    { label: '25/75%', z: [-0.67449, 0.67449], light: '#66bd63', dark: '#8a2be2', width: 1.6 },
-    { label: '50%', z: [0], light: '#11693a', dark: '#5b5bff', width: 1.8 },
+    { label: '正常上下限', z: [-1.880794, 1.880794], light: '#a50f2a', dark: '#f9a03f', width: 1.8 },
+    { label: '中等范围', z: [-0.67449, 0.67449], light: '#66bd63', dark: '#8a2be2', width: 1.6 },
+    { label: '平均水平', z: [0], light: '#11693a', dark: '#5b5bff', width: 2 },
   ],
   z: [
-    { label: 'Z = ±3', z: [-3, 3], light: '#a50f2a', dark: '#f9a03f', width: 1.6 },
-    { label: 'Z = ±2', z: [-2, 2], light: '#e5533a', dark: '#e8685a', width: 1.6 },
-    { label: 'Z = ±1', z: [-1, 1], light: '#66bd63', dark: '#8a2be2', width: 1.6 },
-    { label: 'Z = 0', z: [0], light: '#11693a', dark: '#5b5bff', width: 1.8 },
+    { label: '±3个标准差', z: [-3, 3], light: '#6d0a1c', dark: '#ffd27f', width: 1.4 },
+    { label: '正常上下限（±2）', z: [-2, 2], light: '#a50f2a', dark: '#f9a03f', width: 1.8 },
+    { label: '±1个标准差', z: [-1, 1], light: '#66bd63', dark: '#8a2be2', width: 1.6 },
+    { label: '平均水平', z: [0], light: '#11693a', dark: '#5b5bff', width: 2 },
   ],
 }
 const reference = computed(() => props.series[0]?.child)
 /** 图上几种线的意思（颜色与图中一致） */
 const lineKey = computed(() => {
   const pick = (b: Band) => props.dark ? b.dark : b.light
-  const [edge, mid] = props.lineMode === 'percentile' ? [bands.percentile[0], bands.percentile[4]] : [bands.z[1], bands.z[3]]
+  const both = props.compareWith && props.compareWith !== props.standard ? [{ color: '', text: '实线是当前标准，虚线是对比标准。' }] : []
+  if (props.lineMode === 'percentile') {
+    const [edge, mid, avg] = bands.percentile
+    return [
+      { color: pick(avg), text: '平均水平：正好排在中间（医学上叫第50百分位、中位数）' },
+      { color: pick(mid), text: '中等范围：两条线之间是“中等”，100个孩子里中间的那50个（第25–75百分位）' },
+      { color: pick(edge), text: '正常上下限：两条线之间都算正常；低于下线是“偏下”，高于上线是“偏上”（第3、97百分位）' },
+      ...both,
+    ]
+  }
+  const [far, edge, near, avg] = bands.z
   return [
-    { color: pick(mid), text: '中间这条：平均水平（正好排在中间）' },
-    { color: pick(edge), text: props.lineMode === 'percentile' ? '最外面两条：正常范围的下限和上限，孩子的点在这两条线中间就是正常' : '“Z = ±2”两条：正常范围的下限和上限，孩子的点在这两条线中间就是正常' },
-    { color: '', text: `其余的线把正常范围再细分成几档，越靠近中间越接近平均。${props.compareWith && props.compareWith !== props.standard ? '实线是当前标准，虚线是对比标准。' : ''}` },
+    { color: pick(avg), text: '平均水平：Z = 0' },
+    { color: pick(near), text: '±1个标准差：约68%的孩子在这两条线之间' },
+    { color: pick(edge), text: '正常上下限（±2个标准差）：约95%的孩子在这两条线之间，线内都算正常' },
+    { color: pick(far), text: '±3个标准差：明显偏离平均，建议咨询医生' },
+    ...both,
   ]
 })
 const measuredSeries = computed(() => props.series.map((series, index) => ({
@@ -121,7 +134,7 @@ function draw() {
   }
   if (props.compareWith && props.compareWith !== props.standard) {
     // 中日对比：每个标准只画外侧线（P3/P97 或 ±2）和中位线，避免线太多看不清
-    const [outer, mid] = props.lineMode === 'percentile' ? [[-1.880794, 1.880794, '3/97%'], [0, 0, '50%']] as const : [[-2, 2, 'Z = ±2'], [0, 0, 'Z = 0']] as const
+    const [outer, mid] = props.lineMode === 'percentile' ? [[-1.880794, 1.880794, '正常上下限'], [0, 0, '平均水平']] as const : [[-2, 2, '正常上下限'], [0, 0, '平均水平']] as const
     const palettes: [StandardId, string[], boolean][] = [[props.standard, props.dark ? ['#f9a03f', '#7bd389'] : ['#c0392b', '#11693a'], false], [props.compareWith, props.dark ? ['#8fb4ff', '#d7a6f2'] : ['#2c5aa0', '#7b3fa0'], true]]
     for (const [id, [c1, c2], dashed] of palettes) {
       const short = getStandard(id).name.replace('标准', '')
