@@ -16,7 +16,8 @@ const GrowthReport = defineAsyncComponent(() => import('./components/GrowthRepor
 type Tab = 'home' | 'trend' | 'entry' | 'settings'
 type Blank = number | ''
 const tabs = [{ id: 'home', label: '成长概览', symbol: '◫' }, { id: 'trend', label: '生长曲线', symbol: '⌁' }, { id: 'entry', label: '记录测量', symbol: '＋' }, { id: 'settings', label: '设置与备份', symbol: '⚙' }] as const
-const iconUrl = `${import.meta.env.BASE_URL}icon.svg`
+const iconUrl = `${import.meta.env.BASE_URL}bread-badge.svg`
+const breadHeroUrl = `${import.meta.env.BASE_URL}bread-hero.svg`
 const printing = ref(false)
 /** PDF 报告：挂载打印专用的报告（全部曲线 + 记录表），等 SVG 图表画完再调起打印 */
 async function printReport() {
@@ -252,10 +253,10 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
 <template>
   <div class="app-shell">
     <aside class="sidebar no-print">
-      <a class="brand" href="#home" @click="navigate('home')"><img :src="iconUrl" alt="" class="brand-icon"><span>小树生长<small>GROW AT YOUR OWN PACE</small></span></a>
+      <a class="brand" href="#home" @click="navigate('home')"><img :src="iconUrl" alt="" class="brand-icon"><span>佐佐佑佑长高记<small>HAPPY LITTLE GROWTH</small></span></a>
       <div class="family-label">我们的家庭 <span>LOCAL FAMILY</span></div>
       <nav aria-label="主导航"><button v-for="item in tabs" :key="item.id" :class="['nav-item', { active: tab === item.id }]" :aria-current="tab === item.id ? 'page' : undefined" @click="navigate(item.id)"><span class="nav-symbol" aria-hidden="true">{{ item.symbol }}</span>{{ item.label }}<span v-if="item.id === 'settings' && needsBackup && !demo" class="nav-dot"></span></button></nav>
-      <div class="sidebar-note"><span class="tiny-tree">♧</span><p>成长有自己的节奏。<br>把每一小步，好好记下来。</p></div>
+      <div class="sidebar-note"><img :src="breadHeroUrl" class="sidebar-mascot" alt="" aria-hidden="true"><p>把成长的小惊喜，<br>一口一口，装进口袋里。</p></div>
       <div class="local-card"><span class="status-dot"></span><strong>只留在这台设备</strong><p>无需账号 · 无云端上传</p><button @click="navigate('settings')">{{ needsBackup && !demo ? '有新数据，去备份 ↗' : '管理本地数据 ↗' }}</button></div>
       <div class="sidebar-footer">佐佐佑佑长高记 v0.2 <span>为家人而做</span></div>
     </aside>
@@ -271,14 +272,14 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
 
         <template v-if="!ready"><div class="empty-state">正在打开本机成长手账…</div></template>
         <template v-else-if="children.length === 0 && tab !== 'settings'">
-          <div class="page-heading"><div><p class="eyebrow">A LITTLE EVERY MONTH</p><h1>陪伴成长，从今天开始<span>。</span></h1><p class="muted-text">每个孩子，各有自己的生长节奏。</p></div><span class="date-label">{{ prettyDate }}</span></div>
-          <section class="welcome-hero"><div><span class="pill light-pill">给我们家的孩子</span><h2>留下每一次长高，<br>看见慢慢长大的力量。</h2><p>每月一次，同样的设备、同样的时段。<br>剩下的，交给这本只属于你们的成长手账。</p><button class="button cream-button" :disabled="!!databaseError" @click="openChildDialog()">＋ 创建第一个档案</button><button class="text-button hero-demo" @click="loadDemo">先看看示例 ↗</button></div><div class="plant-scene" aria-hidden="true"><div class="scene-sun"></div><div class="plant plant-big"><i class="stem"></i><i class="leaf leaf-one"></i><i class="leaf leaf-two"></i><i class="leaf leaf-three"></i><i class="pot"></i></div><div class="plant plant-small"><i class="stem"></i><i class="leaf leaf-one"></i><i class="leaf leaf-two"></i><i class="pot"></i></div><div class="scene-ground"></div><span class="scene-caption">GROW TOGETHER, GROW DIFFERENTLY.</span></div></section>
+          <div class="page-heading"><div><p class="eyebrow">HAPPY GROWTH CLUB · 成长小分队</p><h1>陪伴成长，从今天开始<span>。</span></h1><p class="muted-text">每个孩子，各有自己的生长节奏。</p></div><span class="date-label">{{ prettyDate }}</span></div>
+          <section class="welcome-hero"><div><span class="pill light-pill">★ 和面包英雄一起长大</span><h2>留下每一次长高，<br>看见慢慢长大的力量。</h2><p>每月一次，同样的设备、同样的时段。<br>剩下的，交给这本只属于你们的成长手账。</p><button class="button cream-button" :disabled="!!databaseError" @click="openChildDialog()">＋ 创建第一个档案</button><button class="text-button hero-demo" @click="loadDemo">先看看示例 ↗</button></div><div class="bread-scene" aria-hidden="true"><span class="hero-sticker">今日份元气已送达 ★</span><img :src="breadHeroUrl" class="hero-illustration" alt=""><span class="hero-caption">A LITTLE BIGGER, A LITTLE BRAVER.</span></div></section>
           <div class="onboarding-grid"><section class="panel"><div class="section-kicker">01 / 建立小档案</div><h3>每个孩子，独立记录</h3><p>昵称、生理性别、出生日期，可加一张小头像。默认使用中国标准，可在设置里切换日本标准。</p></section><section class="panel"><div class="section-kicker">02 / 一个月，三次测量</div><h3>把测量做得更可靠</h3><p>在家测量时连续读三组数据，分别取中位数；双胞胎可以同一页一起录入。体检结果可单次录入。</p></section><section class="panel"><div class="section-kicker">03 / 给记忆留个备份</div><h3>保存、加密，再验证</h3><p>记录只在本机。每次录入后导出加密文件并验证，换设备时靠备份恢复。</p></section></div>
           <div class="subtle-disclaimer">家庭记录工具。百分位、Z值与预警仅供复测和就医沟通参考，不用于诊断。</div>
         </template>
 
         <template v-else-if="tab === 'home'">
-          <div class="page-heading"><div><p class="eyebrow">LITTLE STEPS, LOVELY GROWTH</p><h1>每一小步，都值得记录<span>。</span></h1><p class="muted-text">{{ prettyDate }} · 今天也在好好长大</p></div><button class="button primary-button" @click="navigate('entry')">＋ 记录本月测量</button></div>
+          <div class="page-heading home-heading"><div><p class="eyebrow">HAPPY GROWTH CLUB · 成长补给站</p><h1>每一小步，都值得记录<span>。</span></h1><p class="muted-text">{{ prettyDate }} · 今天也在好好长大</p></div><button class="button primary-button" @click="navigate('entry')">＋ 记录本月测量</button></div>
           <section class="family-grid">
             <div v-for="(child, i) in children" :key="child.id" :class="['child-card', { selected: selected?.id === child.id }]" role="button" tabindex="0" @click="selectedId = child.id" @keydown.enter="selectedId = child.id">
               <img v-if="child.avatar" :src="child.avatar" alt="" class="child-avatar avatar-img"><span v-else :class="['child-avatar', { peach: i % 2 === 1 }]">{{ child.name.slice(0, 1) }}</span>

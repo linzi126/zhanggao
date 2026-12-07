@@ -324,3 +324,40 @@ html[data-skin="bread-hero"][data-theme="dark"] .standard-option.active { backgr
   html[data-skin="bread-hero"] .panel { border:1px solid #ddd; border-radius:8px; box-shadow:none; background:#fff; }
   html[data-skin="bread-hero"] .ref-tabs { display:none; }
 }
+@media screen {
+  html[data-skin="bread-hero"]:not([data-theme="dark"]) {
+    --green: #b53122;
+    --soft: #fff1bd;
+    --line: #f1ce76;
+  }
+  html[data-skin="bread-hero"]:not([data-theme="dark"]) body {
+    background: linear-gradient(155deg, #40bdff, #8ce9dc 47%, #ffdc58);
+  }
+  html[data-skin="bread-hero"]:not([data-theme="dark"]) .main-shell {
+    isolation: isolate;
+    position: relative;
+  }
+  html[data-skin="bread-hero"]:not([data-theme="dark"]) .main-shell::before {
+    content: "";
+    display: block;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    margin-bottom: -100vh;
+    pointer-events: none;
+    z-index: -1;
+    background: url("./bread-family.webp") center / contain no-repeat;
+    opacity: .48;
+  }
+  @media (max-width: 760px) {
+    html[data-skin="bread-hero"]:not([data-theme="dark"]) .main-shell::before {
+      background-size: 100% auto;
+      background-repeat: repeat-y;
+      opacity: .32;
+    }
+  }
+  html[data-skin="bread-hero"]:not([data-theme="dark"]) .primary-button {
+    background: #bc3424;
+    color: white;
+  }
+}
