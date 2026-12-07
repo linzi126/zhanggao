@@ -18,7 +18,8 @@ let observer: ResizeObserver | undefined
 
 const childColors = ['#2e8875', '#bf815d', '#5b6fb5', '#a15c8f']
 const childSymbols = ['circle', 'rect', 'triangle', 'diamond']
-const lineColors = ['#6a9a84', '#a8c6b0', '#bdaca0', '#d19a73']
+// 参考线用中性色（P50 灰、外侧渐暖），孩子用饱和色，避免把P50误认成孩子的曲线
+const lineColors = ['#8f9a94', '#b9c4bd', '#cbb9a8', '#d6a07a']
 const reference = computed(() => props.series[0]?.child)
 const mixedSex = computed(() => props.series.some(s => s.child.sex !== reference.value?.sex))
 
@@ -41,7 +42,8 @@ function draw() {
   const series: LineSeriesOption[] = referenceLines[props.lineMode].map(line => ({
     name: line.label, type: 'line', showSymbol: false, silent: true, smooth: false, connectNulls: false,
     data: curve(props.standard, sex, props.metric, line.z, min - 1, max + 1).map(([age, v]) => [age / 12, v === null ? null : Number(v.toFixed(2))]),
-    lineStyle: { color: lineColors[line.weight], width: line.weight === 0 ? 2 : 1, type: line.weight === 0 ? 'solid' : 'dashed' },
+    color: lineColors[line.weight], itemStyle: { color: lineColors[line.weight] },
+    lineStyle: { color: lineColors[line.weight], width: line.weight === 0 ? 1.6 : 1, type: line.weight === 0 ? 'solid' : 'dashed' },
     emphasis: { disabled: true }, tooltip: { show: false }, z: 1,
   }))
   // 标准段切换处画竖线，提示前后来自不同标准
@@ -54,7 +56,7 @@ function draw() {
       const sc = score(props.standard, s.child.sex, props.metric, age, r[props.metric])
       return { value: [age / 12, Number(r[props.metric].toFixed(2))], recordId: r.id, childId: s.child.id, tip: `${s.child.name}\n${r.date} · ${ageText(s.child.birthDate, r.date)}\n${r[props.metric].toFixed(1)} ${units[props.metric]}${sc.z === null ? `\n${sc.reason ?? ''}` : `\n${sc.percentileLabel} · Z ${sc.zLabel}`}${r.source === 'clinic' ? '\n体检记录' : ''}` }
     })
-    series.push({ name: s.child.name, type: 'line', data: points, symbol: childSymbols[i % childSymbols.length], symbolSize: 9, lineStyle: { color: stroke, width: 3 }, itemStyle: { color: stroke, borderColor: props.dark ? '#172822' : '#fff', borderWidth: 2 }, z: 5 })
+    series.push({ name: s.child.name, type: 'line', data: points, color: stroke, symbol: childSymbols[i % childSymbols.length], symbolSize: 9, lineStyle: { color: stroke, width: 3 }, itemStyle: { color: stroke, borderColor: props.dark ? '#172822' : '#fff', borderWidth: 2 }, z: 5 })
     if (props.showProjection) {
       const proj = projection(props.standard, s.child.sex, props.metric, s.records.map(r => ({ age: ageMonthsExact(s.child.birthDate, r.date), value: r[props.metric] })))
       if (proj) series.push({ name: `${s.child.name} 延续参考`, type: 'line', showSymbol: false, silent: true, data: proj.points.map(p => [p.age / 12, Number(p.value.toFixed(2))]), lineStyle: { color: stroke, width: 2, type: [6, 4], opacity: 0.7 }, tooltip: { show: false }, z: 4 })
