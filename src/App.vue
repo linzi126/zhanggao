@@ -21,7 +21,7 @@ function finishPrint() { printing.value = false }
 // ---------- 基础状态 ----------
 const tab = ref<Tab>('home'), ready = ref(false), databaseError = ref('')
 const children = ref<Child[]>([]), records = ref<Measurement[]>([]), revision = ref(0), verified = ref(-1)
-const selectedId = ref(''), metric = ref<Metric>('height'), range = ref(6), comparison = ref(true), demo = ref(false)
+const selectedId = ref(''), metric = ref<Metric>('height'), comparison = ref(true), demo = ref(false)
 const lineMode = ref<LineMode>('percentile'), showProjection = ref(false)
 const today = localDate(), online = ref(navigator.onLine), offlineReady = ref(false), updateAvailable = ref(false)
 function stored(key: string, fallback: string) { try { return localStorage.getItem(key) || fallback } catch { return fallback } }
@@ -34,6 +34,13 @@ const standard = computed(() => getStandard(standardId.value))
 const busy = ref(false), message = ref(''), error = ref(''), saved = ref(false), highlighted = ref('')
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
 const trendChart = ref<{ saveImage: (filename: string) => void }>()
+const trendView = ref<'chart' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary')
+const chartTabLabels: Record<Metric, string> = { weight: '体重', height: '身高', bmi: 'BMI' }
+/** 曲线页的标准视图：中国 / 日本 / 中日对比（对比时以设置中的标准为主，另一标准为虚线） */
+const standardView = computed<'cn' | 'jp' | 'both'>({ get: () => compareBoth.value ? 'both' : standardId.value, set: v => { compareBoth.value = v === 'both'; if (v !== 'both') standardId.value = v } })
+const compareBoth = ref(false)
+const compareWith = computed<StandardId | undefined>(() => compareBoth.value ? (standardId.value === 'cn' ? 'jp' : 'cn') : undefined)
+const viewStandards = computed<StandardId[]>(() => compareWith.value ? [standardId.value, compareWith.value] : [standardId.value])
 
 // ---------- 建档 / 编辑档案 ----------
 const childForm = reactive({ id: '', name: '', sex: 'boy' as Child['sex'], birthDate: '', avatar: '' })
@@ -51,11 +58,9 @@ const selected = computed(() => children.value.find(c => c.id === selectedId.val
 const recordsOf = (child?: Child) => records.value.filter(r => r.childId === child?.id).sort((a, b) => a.date.localeCompare(b.date))
 const selectedRecords = computed(() => recordsOf(selected.value))
 const latest = computed(() => selectedRecords.value.at(-1))
-const inRange = (r: Measurement) => !range.value || r.date >= rangeStart(today, range.value)
-const visibleRecords = computed(() => selectedRecords.value.filter(inRange))
 const others = computed(() => children.value.filter(c => c.id !== selected.value?.id))
-const trendSeries = computed(() => selected.value ? [{ child: selected.value, records: visibleRecords.value }, ...(comparison.value ? others.value.map(child => ({ child, records: recordsOf(child).filter(inRange) })) : [])] : [])
-const homeSeries = computed(() => selected.value ? [{ child: selected.value, records: selectedRecords.value.filter(r => r.date >= rangeStart(today, 6)) }] : [])
+const trendSeries = computed(() => selected.value ? [{ child: selected.value, records: selectedRecords.value }, ...(comparison.value ? others.value.map(child => ({ child, records: recordsOf(child) })) : [])] : [])
+const homeSeries = computed(() => selected.value ? [{ child: selected.value, records: selectedRecords.value }] : [])
 const needsBackup = computed(() => revision.value !== verified.value && children.value.length > 0)
 const entryBlocked = computed(() => !demo.value && records.value.length > 0 && needsBackup.value)
 const entryChildren = computed(() => children.value.filter(c => entryKids[c.id]?.include))
@@ -67,6 +72,18 @@ function scoreOf(record: Measurement, m: Metric) {
   if (!child) return score(standardId.value, 'boy', m, -1, 1)
   return score(standardId.value, child.sex, m, ageMonthsExact(child.birthDate, record.date), record[m])
 }
+function scoreWith(record: Measurement, m: Metric, id: StandardId) {
+  const child = children.value.find(c => c.id === record.childId)
+  if (!child) return score(id, 'boy', m, -1, 1)
+  return score(id, child.sex, m, ageMonthsExact(child.birthDate, record.date), record[m])
+}
+function rankText(record: Measurement, m: Metric, id: StandardId) { const sc = scoreWith(record, m, id); return sc.z === null ? '—' : lineMode.value === 'percentile' ? `${sc.percentileLabel.replace(/^P/, '')} %` : `Z ${sc.zLabel}` }
+/** 汇总表按年份分组，新记录在后（与参考应用一致：从出生起顺序阅读） */
+const yearGroups = computed(() => {
+  const groups: { year: string; records: Measurement[] }[] = []
+  for (const r of selectedRecords.value) { const y = r.date.slice(0, 4); if (groups.at(-1)?.year !== y) groups.push({ year: y, records: [] }); groups.at(-1)!.records.push(r) }
+  return groups
+})
 function ageLabel(child: Child) { try { return ageText(child.birthDate, today) } catch { return '日期待核对' } }
 function latestFor(child: Child) { return recordsOf(child).at(-1) }
 function postureLabel(child: Child) { try { return postureFor(child.birthDate, entry.date) === 'length' ? '卧位身长' : '站立身高' } catch { return '—' } }
@@ -232,21 +249,32 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
         </template>
 
         <template v-else-if="tab === 'trend' && selected">
-          <div class="page-heading"><div><p class="eyebrow">EVERY CHILD, THEIR OWN CURVE</p><h1>{{ selected.name }}的生长曲线<span>。</span></h1><p class="muted-text">关注自己的变化，让数字帮助记录。</p></div><div class="heading-actions no-print"><button class="button secondary-button" @click="saveChartImage">保存图片 ↓</button><button class="button secondary-button" @click="printReport">打印 / 保存 PDF ↗</button></div></div>
+          <div class="page-heading"><div><p class="eyebrow">EVERY CHILD, THEIR OWN CURVE</p><h1>{{ selected.name }}的生长曲线<span>。</span></h1><p class="muted-text">{{ ageLabel(selected) }} · {{ standardView === 'both' ? '中日双标准对比' : standard.name }}</p></div><div class="heading-actions no-print"><button class="button secondary-button" @click="saveChartImage">保存图片 ↓</button><button class="button secondary-button" @click="printReport">PDF 报告 ↗</button></div></div>
           <div class="toolbar no-print">
             <label>孩子 <select v-model="selectedId"><option v-for="c in children" :key="c.id" :value="c.id">{{ c.name }}</option></select></label>
-            <div class="segmented"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ metricLabels[m] }}</button></div>
-            <div class="segmented range-buttons"><button v-for="r in [{ n: 3, label: '3月' }, { n: 6, label: '6月' }, { n: 12, label: '1年' }, { n: 0, label: '全部' }]" :key="r.n" :class="{ active: range === r.n }" @click="range = r.n">{{ r.label }}</button></div>
-            <div class="segmented" aria-label="参考线类型"><button :class="{ active: lineMode === 'percentile' }" @click="lineMode = 'percentile'">百分位线</button><button :class="{ active: lineMode === 'z' }" @click="lineMode = 'z'">Z值线</button></div>
+            <div class="segmented" aria-label="显示方式"><button :class="{ active: trendView === 'chart' }" @click="trendView = 'chart'">图表</button><button :class="{ active: trendView === 'table' }" @click="trendView = 'table'">表格</button></div>
+            <div class="segmented" aria-label="生长标准"><button :class="{ active: standardView === 'cn' }" @click="standardView = 'cn'">中国标准</button><button :class="{ active: standardView === 'jp' }" @click="standardView = 'jp'">日本标准</button><button :class="{ active: standardView === 'both' }" @click="standardView = 'both'">中日对比</button></div>
+            <div class="segmented" aria-label="参考线类型"><button :class="{ active: lineMode === 'percentile' }" @click="lineMode = 'percentile'">百分位</button><button :class="{ active: lineMode === 'z' }" @click="lineMode = 'z'">Z值</button></div>
           </div>
-          <section class="panel">
-            <div class="section-heading"><h2>{{ metricLabels[metric] }} · {{ ageLabel(selected) }}</h2><div class="chart-options no-print"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">叠加{{ others.map(c => c.name).join('、') }}</label><label class="checkbox-label"><input v-model="showProjection" type="checkbox">生长预测（12个月）</label></div></div>
-            <GrowthChart ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :line-mode="lineMode" :show-projection="showProjection" :today="today" @select="showRecord" />
-            <p v-if="!visibleRecords.length" class="chart-empty-note">这个时间范围还没有记录。可以切换“全部”或添加测量。</p>
-            <p class="chart-footnote">{{ standard.name }} · {{ selected.sex === 'boy' ? '男童' : '女童' }}参考线。用下方滑杆调整缩放，点击实测点查看记录。<template v-if="showProjection">灰色粗线“生长预测”按近12个月平均Z值沿标准曲线延伸，只表示“如果保持现在的位置”，不是预测或诊断。</template></p>
-          </section>
-          <section class="panel record-panel"><div class="section-heading"><h2>每一次记录</h2><span>{{ visibleRecords.length }} 次测量</span></div><div v-if="!visibleRecords.length" class="empty-inline">成长故事还没写下第一页。</div><div v-else class="table-scroll"><table><caption class="sr-only">{{ selected.name }}的测量数据及标准分数</caption><thead><tr><th>测量日期</th><th>年龄 / 标准</th><th>{{ metricLabels[metric] }}</th><th>百分位</th><th>Z值</th><th>提示</th><th class="no-print">操作</th></tr></thead><tbody><template v-for="record in [...visibleRecords].reverse()" :key="record.id"><tr :id="`record-${record.id}`" :class="{ highlighted: highlighted === record.id }" tabindex="0" @click="highlighted = highlighted === record.id ? '' : record.id" @keydown.enter="highlighted = highlighted === record.id ? '' : record.id"><td>{{ record.date }}<small>{{ record.source === 'clinic' ? '体检' : record.time }}</small></td><td>{{ ageText(selected.birthDate, record.date) }}<small>{{ scoreOf(record, metric).segment?.label ?? '—' }}</small></td><td><strong>{{ record[metric].toFixed(1) }}</strong> {{ units[metric] }}</td><td>{{ scoreOf(record, metric).percentileLabel }}</td><td>{{ scoreOf(record, metric).zLabel }}</td><td><span :class="['score-pill', { caution: scoreOf(record, metric).warning }]">{{ scoreOf(record, metric).z === null ? scoreOf(record, metric).reason : scoreOf(record, metric).warning ? '建议规范复测' : '继续定期记录' }}</span></td><td class="no-print"><button class="text-button" @click.stop="highlighted = highlighted === record.id ? '' : record.id">详情</button></td></tr><tr v-if="highlighted === record.id"><td colspan="7" class="record-detail"><p>{{ record.source === 'home' ? '三次原始值' : '体检数值' }}：{{ record.trials.map(t => `${t.height.toFixed(1)}cm / ${t.weight.toFixed(1)}kg`).join('；') }}</p><p>{{ record.source === 'home' ? '设备' : '机构/场合' }}：{{ record.device }} · {{ record.posture === 'length' ? '卧位身长' : '站立身高' }} · {{ record.time }}</p><p v-if="scoreOf(record, metric).segment">标准：{{ scoreOf(record, metric).segment!.title }} · {{ scoreOf(record, metric).tableRef }} · {{ scoreOf(record, metric).segment!.lmsOrigin === 'derived' ? 'LMS由原文表格拟合' : 'LMS为原文公布值' }}</p><p v-if="record.notes">备注：{{ record.notes }}</p><button v-if="!demo" class="text-button danger-text no-print" :disabled="busy" @click="deleteRecord(record)">删除此记录以更正（需先备份）</button></td></tr></template></tbody></table></div></section>
-          <section class="method-note"><h3>这些数字怎么来的？</h3><p>按孩子的生理性别和实际月龄（日龄÷30.4375），从当前标准（{{ standard.name }}：{{ standard.summary }}）取 L、M、S 三个参数，相邻年龄行之间线性插值，计算 Z = ((X/M)<sup>L</sup> − 1)/(L·S)，百分位 = Φ(Z)。WS/T 423-2022 原文只公布百分位表和标准差表，本应用对每个年龄行用两表共14个节点拟合 LMS，与原表数值的最大偏差在 0.08 以内（原表精度 0.1）。</p><p>身高/体重 Z&lt;−2 或 ≥+2、BMI Z&lt;−2 或 ≥+1 时提示规范复测；只作家庭关注提醒，不能诊断营养状况或疾病。标准切换处（如7岁）前后来自不同的调查人群，数值可能出现小幅跳变。</p></section>
+          <template v-if="trendView === 'chart'">
+            <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ chartTabLabels[m] }}</button></nav>
+            <section class="panel">
+              <div class="chart-options no-print"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><label class="checkbox-label"><input v-model="showProjection" type="checkbox">生长预测（12个月）</label></div>
+              <GrowthChart ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :compare-with="compareWith" :line-mode="lineMode" :show-projection="showProjection" :today="today" @select="showRecord" />
+              <p v-if="!selectedRecords.length" class="chart-empty-note">还没有记录。添加测量后会出现在曲线上。</p>
+              <p class="chart-footnote">点击实测点查看日期、年龄和百分位；用下方滑杆调整缩放。<template v-if="showProjection">灰色粗线“生长预测”按近12个月平均Z值沿标准曲线延伸，表示“如果保持现在的位置”，不是诊断。</template><template v-if="standardView === 'both'">实线为{{ standard.name }}，虚线为{{ getStandard(compareWith!).name }}。</template></p>
+            </section>
+          </template>
+          <template v-else>
+            <nav class="ref-tabs no-print" aria-label="表格类型"><button :class="{ active: tableTab === 'summary' }" @click="tableTab = 'summary'">汇总</button><button v-for="m in metrics" :key="m" :class="{ active: tableTab === m }" @click="tableTab = m; metric = m">{{ metricLabels[m] }}</button></nav>
+            <section class="panel record-panel summary-panel">
+              <h2 class="summary-title">{{ selected.name }} · {{ standardView === 'both' ? '中日对比' : standard.name }}{{ tableTab === 'summary' ? '汇总表' : `${metricLabels[tableTab]}表` }}</h2>
+              <div v-if="!selectedRecords.length" class="empty-inline">成长故事还没写下第一页。</div>
+              <div v-else-if="tableTab === 'summary'" class="table-scroll"><table class="summary-table"><caption class="sr-only">{{ selected.name }}的测量汇总及百分位</caption><thead><tr><th>日期</th><th v-for="m in metrics" :key="m">{{ metricLabels[m] }}</th></tr></thead><tbody><template v-for="group in yearGroups" :key="group.year"><tr class="year-row"><td :colspan="metrics.length + 1">{{ group.year }}</td></tr><tr v-for="record in group.records" :id="`record-${record.id}`" :key="record.id" :class="{ highlighted: highlighted === record.id }"><td>{{ Number(record.date.slice(5, 7)) }}月{{ Number(record.date.slice(8)) }}日<small>{{ ageText(selected.birthDate, record.date) }}{{ record.source === 'clinic' ? ' · 体检' : '' }}</small></td><td v-for="m in metrics" :key="m">{{ record[m].toFixed(m === 'bmi' ? 2 : 1) }} {{ m === 'bmi' ? '' : units[m] }}<small v-for="id in viewStandards" :key="id">{{ viewStandards.length > 1 ? getStandard(id).name.replace('标准', '') + ' ' : '' }}{{ rankText(record, m, id) }}</small></td></tr></template></tbody></table></div>
+              <div v-else class="table-scroll"><table><caption class="sr-only">{{ selected.name }}的{{ metricLabels[tableTab] }}及标准分数</caption><thead><tr><th>测量日期</th><th>年龄</th><th>{{ metricLabels[tableTab] }}</th><th v-for="id in viewStandards" :key="id">{{ getStandard(id).name }}<br><small>百分位 · Z</small></th><th>提示</th><th class="no-print">操作</th></tr></thead><tbody><template v-for="record in [...selectedRecords].reverse()" :key="record.id"><tr :id="`record-${record.id}`" :class="{ highlighted: highlighted === record.id }" tabindex="0" @click="highlighted = highlighted === record.id ? '' : record.id" @keydown.enter="highlighted = highlighted === record.id ? '' : record.id"><td>{{ record.date }}<small>{{ record.source === 'clinic' ? '体检' : record.time }}</small></td><td>{{ ageText(selected.birthDate, record.date) }}</td><td><strong>{{ record[tableTab].toFixed(1) }}</strong> {{ units[tableTab] }}</td><td v-for="id in viewStandards" :key="id">{{ scoreWith(record, tableTab, id).percentileLabel }}<small>Z {{ scoreWith(record, tableTab, id).zLabel }} · {{ scoreWith(record, tableTab, id).segment?.label ?? '—' }}</small></td><td><span :class="['score-pill', { caution: scoreWith(record, tableTab, standardId).warning }]">{{ scoreWith(record, tableTab, standardId).z === null ? scoreWith(record, tableTab, standardId).reason : scoreWith(record, tableTab, standardId).warning ? '建议规范复测' : '继续定期记录' }}</span></td><td class="no-print"><button class="text-button" @click.stop="highlighted = highlighted === record.id ? '' : record.id">详情</button></td></tr><tr v-if="highlighted === record.id"><td :colspan="5 + viewStandards.length" class="record-detail"><p>{{ record.source === 'home' ? '三次原始值' : '体检数值' }}：{{ record.trials.map(t => `${t.height.toFixed(1)}cm / ${t.weight.toFixed(1)}kg`).join('；') }}</p><p>{{ record.source === 'home' ? '设备' : '机构/场合' }}：{{ record.device }} · {{ record.posture === 'length' ? '卧位身长' : '站立身高' }} · {{ record.time }}</p><p v-for="id in viewStandards" :key="id">{{ getStandard(id).name }}：{{ scoreWith(record, tableTab, id).segment?.title ?? '—' }} · {{ scoreWith(record, tableTab, id).tableRef ?? '' }}</p><p v-if="record.notes">备注：{{ record.notes }}</p><button v-if="!demo" class="text-button danger-text no-print" :disabled="busy" @click="deleteRecord(record)">删除此记录以更正（需先备份）</button></td></tr></template></tbody></table></div>
+            </section>
+          </template>
+          <section class="method-note"><h3>这些数字怎么来的？</h3><p>按孩子的生理性别和月龄，从所选标准取 L、M、S 三个参数，计算 Z = ((X/M)<sup>L</sup> − 1)/(L·S)，百分位 = Φ(Z)。中国标准 0–7 岁用 WS/T 423-2022（原文只公布百分位表和标准差表，本应用逐行拟合 LMS，与原表偏差 &lt; 0.08）；日本标准用日本小儿内分泌学会・日本成长学会 2000 年度数据，数值和算法取自学会公开的计算文件，按“已满月龄”计算，与日本体检常用工具一致。</p><p>身高/体重 Z&lt;−2 或 ≥+2、BMI Z&lt;−2 或 ≥+1 时提示规范复测；只作家庭关注提醒，不能诊断。两国标准来自不同人群，同一测量的百分位不同是正常的。</p></section>
         </template>
 
         <template v-else-if="tab === 'entry' && selected">

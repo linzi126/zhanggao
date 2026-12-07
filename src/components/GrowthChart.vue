@@ -10,7 +10,7 @@ import type { Child, Measurement, Metric } from '../types'
 echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, MarkLineComponent, CanvasRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
-const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean }>(), { lineMode: 'percentile', showProjection: false, zoomable: true })
+const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean; compareWith?: StandardId }>(), { lineMode: 'percentile', showProjection: false, zoomable: true })
 const emit = defineEmits<{ select: [id: string] }>()
 const root = ref<HTMLDivElement>()
 const zoom = ref(0)
@@ -62,14 +62,26 @@ function draw() {
   const muted = props.dark ? '#b9b9c6' : '#45464f'
   const pack = getStandard(props.standard)
   const series: LineSeriesOption[] = []
-  for (const band of bands[props.lineMode]) {
-    for (const z of band.z) {
-      series.push({
-        name: band.label, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true,
-        data: curve(props.standard, sex, props.metric, z, min, max).map(([age, v]) => [age / scale, v === null ? null : Number(v.toFixed(2))]),
-        color: props.dark ? band.dark : band.light,
-        lineStyle: { width: band.width }, emphasis: { disabled: true }, tooltip: { show: false }, z: 1,
-      })
+  const legendLines: string[] = []
+  const addLine = (id: StandardId, name: string, z: number, color: string, width: number, dashed = false) => series.push({
+    name, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true,
+    data: curve(id, sex, props.metric, z, min, max).map(([age, v]) => [age / scale, v === null ? null : Number(v.toFixed(2))]),
+    color, lineStyle: { width, type: dashed ? [7, 4] : 'solid' }, emphasis: { disabled: true }, tooltip: { show: false }, z: 1,
+  })
+  if (props.compareWith && props.compareWith !== props.standard) {
+    // 中日对比：每个标准只画外侧线（P3/P97 或 ±2）和中位线，避免线太多看不清
+    const [outer, mid] = props.lineMode === 'percentile' ? [[-1.880794, 1.880794, '3/97%'], [0, 0, '50%']] as const : [[-2, 2, 'Z = ±2'], [0, 0, 'Z = 0']] as const
+    const palettes: [StandardId, string[], boolean][] = [[props.standard, props.dark ? ['#f9a03f', '#7bd389'] : ['#c0392b', '#11693a'], false], [props.compareWith, props.dark ? ['#8fb4ff', '#d7a6f2'] : ['#2c5aa0', '#7b3fa0'], true]]
+    for (const [id, [c1, c2], dashed] of palettes) {
+      const short = getStandard(id).name.replace('标准', '')
+      addLine(id, `${short} ${outer[2]}`, outer[0], c1, 1.8, dashed); addLine(id, `${short} ${outer[2]}`, outer[1], c1, 1.8, dashed)
+      addLine(id, `${short} ${mid[2]}`, 0, c2, 2, dashed)
+      legendLines.push(`${short} ${outer[2]}`, `${short} ${mid[2]}`)
+    }
+  } else {
+    for (const band of bands[props.lineMode]) {
+      for (const z of band.z) addLine(props.standard, band.label, z, props.dark ? band.dark : band.light, band.width)
+      legendLines.push(band.label)
     }
   }
   // 标准段切换处（如中国标准7岁）画细竖线
@@ -81,7 +93,10 @@ function draw() {
     const points = [...s.records].sort((a, b) => a.date.localeCompare(b.date)).map(r => {
       const age = ageMonthsExact(s.child.birthDate, r.date)
       const sc = score(props.standard, s.child.sex, props.metric, age, r[props.metric])
-      const rank = sc.z === null ? (sc.reason ?? '') : props.lineMode === 'percentile' ? `${sc.percentileLabel.replace(/^P/, '')} %` : `Z = ${sc.zLabel}`
+      const fmt = (x: typeof sc) => x.z === null ? (x.reason ?? '—') : props.lineMode === 'percentile' ? `${x.percentileLabel.replace(/^P/, '')} %` : `Z = ${x.zLabel}`
+      const other = props.compareWith && props.compareWith !== props.standard ? score(props.compareWith, s.child.sex, props.metric, age, r[props.metric]) : null
+      const rank = other ? `${getStandard(props.standard).name.replace('标准', '')} ${fmt(sc)}
+${getStandard(props.compareWith!).name.replace('标准', '')} ${fmt(other)}` : fmt(sc)
       return { value: [age / scale, Number(r[props.metric].toFixed(2))], recordId: r.id, tip: `${s.child.name}\n${r.date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日')}\n${ageText(s.child.birthDate, r.date)}\n${r[props.metric].toFixed(1)} ${units[props.metric]}\n${rank}${r.source === 'clinic' ? '\n体检记录' : ''}` }
     }).filter(p => p.value[0] * scale >= min - 0.5)
     if (props.showProjection) {
@@ -91,16 +106,17 @@ function draw() {
     series.push({ name: s.child.name, type: 'line', data: points, smooth: true, color: stroke, symbol: childSymbols[i % childSymbols.length], symbolSize: 10, lineStyle: { color: stroke, width: 3 }, itemStyle: { color: stroke }, z: 5 })
   })
   const kind = props.lineMode === 'percentile' ? '' : ' Z值'
+  const top = legendLines.length > 5 || (props.compareWith && props.compareWith !== props.standard) ? 78 : 58
   chart.setOption({
     animation: false,
     backgroundColor: 'transparent',
     aria: { enabled: true, description: `${props.series.map(s => s.child.name).join('、')}的${metricLabels[props.metric]}随年龄变化，参考线为${pack.name}${sex === 'boy' ? '男童' : '女童'}${props.lineMode === 'percentile' ? '百分位' : 'Z值'}曲线。精确数值见表格。` },
-    title: { text: `${pack.name}${metricLabels[props.metric]}${kind}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 } },
+    title: { text: `${props.compareWith && props.compareWith !== props.standard ? '中日对比 ' : pack.name}${metricLabels[props.metric]}${kind}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 } },
     legend: [
-      { top: 26, left: 'center', data: bands[props.lineMode].map(b => b.label), icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 12, textStyle: { color: ink, fontSize: 12 } },
-      { orient: 'vertical', top: 66, left: 66, data: props.series.map((s, i) => ({ name: s.child.name, icon: childSymbols[i % childSymbols.length] })), itemWidth: 10, itemHeight: 10, textStyle: { color: ink, fontSize: 13 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', padding: [4, 6] },
+      { top: 26, left: 'center', data: legendLines, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 12, textStyle: { color: ink, fontSize: 12 } },
+      { orient: 'vertical', top: top + 8, left: 66, data: props.series.map((s, i) => ({ name: s.child.name, icon: childSymbols[i % childSymbols.length] })), itemWidth: 10, itemHeight: 10, textStyle: { color: ink, fontSize: 13 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', padding: [4, 6] },
     ],
-    grid: { left: 58, right: 18, top: 58, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5, backgroundColor: 'transparent' },
+    grid: { left: 58, right: 18, top, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5, backgroundColor: 'transparent' },
     tooltip: { trigger: 'item', renderMode: 'richText', backgroundColor: props.dark ? '#2b2b31' : '#f0eff4', borderWidth: 0, padding: [10, 14], textStyle: { color: props.dark ? '#e6e6ee' : '#3a3a40', fontSize: 13, lineHeight: 20 }, formatter: (p: unknown) => (p as { data: { tip?: string } }).data?.tip ?? '' },
     xAxis: { type: 'value', min: min / scale, max: max / scale, minInterval: 1, name: years ? '年龄（岁）' : '年龄（月）', nameLocation: 'middle', nameGap: 26, nameTextStyle: { color: ink, fontSize: 13 }, axisLabel: { color: muted, formatter: (v: number) => Number.isInteger(v) ? String(v) : '' }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
     yAxis: { type: 'value', scale: true, name: `${metricLabels[props.metric]}（${units[props.metric]}）`, nameLocation: 'middle', nameGap: 38, nameTextStyle: { color: ink, fontSize: 13, fontWeight: 600 }, axisLabel: { color: muted }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
@@ -122,7 +138,7 @@ onMounted(() => {
   observer = new ResizeObserver(() => chart?.resize()); observer.observe(root.value!)
   draw()
 })
-watch(() => [props.series, props.metric, props.dark, props.standard, props.lineMode, props.showProjection, props.today, zoom.value], draw, { deep: true })
+watch(() => [props.series, props.metric, props.dark, props.standard, props.compareWith, props.lineMode, props.showProjection, props.today, zoom.value], draw, { deep: true })
 onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 <template>
