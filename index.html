@@ -1,2 +1,37 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="theme-color" content="#17675c"><meta name="description" content="两孩的本地生长手账，离线记录，安心陪伴。"><title>小树生长 · GrowUp</title><link rel="icon" href="%BASE_URL%icon.svg" type="image/svg+xml"></head><body><div id="app"></div><script type="module" src="/src/main.ts"></script></body></html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#17675c">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="description" content="两孩的本地生长手账，离线记录，安心陪伴。">
+    <title>小树生长 · GrowUp</title>
+    <link rel="icon" href="%BASE_URL%icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="%BASE_URL%icon-192.png">
+  </head>
+  <body>
+    <div id="app">
+      <main style="max-width:640px;margin:60px auto;padding:24px;font:16px/1.8 system-ui;color:#285447">
+        <h1>小树生长</h1>
+        <p id="startup-message">正在打开成长手账…</p>
+        <div id="file-help" hidden>
+          <p>这是项目源码入口，不能通过双击 index.html 运行。</p>
+          <p>请返回项目文件夹，双击 <strong>start-local.cmd</strong> 启动，然后打开：</p>
+          <p><a href="http://127.0.0.1:5173/">http://127.0.0.1:5173/</a></p>
+          <p>如果已启动生产预览，请打开 <a href="http://127.0.0.1:4173/">http://127.0.0.1:4173/</a>。</p>
+          <p>手机使用发布后的 HTTPS 网站地址。完整步骤见项目中的 USER_GUIDE.md。</p>
+        </div>
+        <noscript>请启用浏览器 JavaScript 后重新打开。</noscript>
+      </main>
+    </div>
+    <script>
+      if (location.protocol === 'file:') {
+        document.getElementById('startup-message').textContent = '请通过本地网址打开，而不是 file:// 文件地址。';
+        document.getElementById('file-help').hidden = false;
+      }
+    </script>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

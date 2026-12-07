@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.png binary
 *.growup -text
+*.cmd text eol=crlf
