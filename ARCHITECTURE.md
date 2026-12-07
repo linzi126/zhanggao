@@ -1,5 +1,7 @@
 # ARCHITECTURE
 
+> 当前实现说明（2026-12-07）：产品已迭代为最多12档案、每孩每日一条、家庭三次/体检单次、原始测量与实时LMS评分、schema 2兼容旧备份。当前未核实标准不评分。最新接口与分工见[COLLAB.md](COLLAB.md)，实际操作与验收见[USER_GUIDE.md](USER_GUIDE.md)和[ACCEPTANCE.md](ACCEPTANCE.md)。以下早期规划细节以该更新为准。
+
 ## 运行与数据流
 
 ```mermaid
