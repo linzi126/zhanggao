@@ -36,16 +36,23 @@ const bands: Record<LineMode, Band[]> = {
   ],
 }
 const reference = computed(() => props.series[0]?.child)
-/** 图例说明：把“3/97%”这类写法翻译成大白话 */
-const legendHelp = computed(() => (props.compareWith && props.compareWith !== props.standard ? '实线是当前标准，虚线是对比标准。' : '') + (props.lineMode === 'percentile'
-  ? '“3/97%”是一对线：100个同龄、同性别的孩子里，约3个低于下面那条、3个高于上面那条；“10/90%”“25/75%”同理。“50%”是中位数，正好排在中间。点落在哪两条线之间，就大致排在那个位置。'
-  : 'Z值表示离同龄平均水平有几个标准差：“Z = 0”是平均；±1之间约占68%的孩子，±2之间约95%，±3之间约99.7%。'))
+/** 看图说明（一句话）：中间线是平均，最外两条线之间是正常范围 */
+const legendHelp = computed(() => `中间的深色线 = 平均水平；最外面两条线之间 = 正常范围。${props.compareWith && props.compareWith !== props.standard ? '实线是当前标准，虚线是对比标准。' : ''}`)
 const measuredSeries = computed(() => props.series.map((series, index) => ({
   ...series,
   index,
   records: series.records.filter(record => valueOf(record, props.metric) !== undefined),
 })).filter(series => series.records.length > 0))
 const measuredNames = computed(() => measuredSeries.value.map(series => series.child.name))
+/** 每个孩子最近一次的排名，用大白话说：100个同龄孩子里，比几个高 */
+const plainRanks = computed(() => measuredSeries.value.map(({ child, records, index }) => {
+  const r = [...records].sort((a, b) => a.date.localeCompare(b.date)).at(-1)!
+  const p = score(props.standard, child.sex, props.metric, ageMonthsExact(child.birthDate, r.date), valueOf(r, props.metric)!).percentile
+  const word = props.metric === 'weight' ? '重' : props.metric === 'head' ? '大' : '高'
+  const what = props.metric === 'bmi' ? 'BMI' : props.metric === 'head' ? '头围' : ''
+  const text = p === null ? '这个年龄暂无参考数据' : `100个同龄孩子里，${what}比 ${Math.min(99, Math.max(0, Math.round(p)))} 个${word}`
+  return { name: child.name, color: (props.dark ? childColors.dark : childColors.light)[index % childColors.light.length], text }
+}))
 const chartUnit = computed(() => unitOf(props.metric, props.unitPrefs))
 const chartDescription = computed(() => {
   const metricName = metricLabels[props.metric]
@@ -198,11 +205,15 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
   <div :class="['growth-chart-wrap', { dark }]">
     <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="chartDescription"></div>
     <label v-if="zoomable" class="zoom-control no-print"><input v-model.number="zoom" type="range" min="0" max="100" step="1" aria-label="调整缩放"><span>调整缩放</span></label>
-    <p class="chart-footnote legend-help"><b>怎么看参考线：</b>{{ legendHelp }}<span class="no-print"> 点按或在曲线上滑动，会出现十字准线，显示该年龄的参考值和附近的记录。</span></p>
+    <div class="chart-help"><p v-for="r in plainRanks" :key="r.name"><b :style="{ color: r.color }">{{ r.name }}</b>：{{ r.text }}</p><p class="chart-help-tip">{{ legendHelp }}<span class="no-print">点一下曲线可看具体数字。</span></p></div>
     <p v-if="mixedSex" class="chart-footnote">参考线按{{ reference?.sex === 'boy' ? '男童' : '女童' }}标准绘制；实测记录的百分位按各自性别计算。</p>
   </div>
 </template>
 <style scoped>
+.chart-help { padding: 6px 12px 0; font-size: 14px; line-height: 1.7; }
+.chart-help p { margin: 2px 0; }
+.chart-help-tip { font-size: 12.5px; opacity: .75; }
+.dark .chart-help { color: #e6e6ee; }
 .growth-chart-wrap { background: #fbf9fe; border-radius: 10px; padding: 14px 8px 10px; }
 .growth-chart-wrap.dark { background: #121215; }
 .growth-chart-wrap .growth-chart { height: 520px; }

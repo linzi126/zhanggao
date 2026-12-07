@@ -26,12 +26,8 @@ const chartDescription = computed(() => {
 })
 const nowMonths = computed(() => reference.value ? ageMonths(reference.value.birthDate, props.today) : 0)
 const note = ref('')
-/** 图例说明：把“3/97%”“肥満度”翻译成大白话 */
-const legendHelp = computed(() => props.standard !== 'cn'
-  ? '“标准体重”是同性别、同身高孩子的标准体重；“肥満度 +20%”表示比标准体重重20%，“−15%”表示轻15%。点越靠近“标准体重”线越接近标准。'
-  : props.lineMode === 'percentile'
-    ? '“3/97%”是一对线：100个同身高、同性别的孩子里，约3个体重低于下面那条、3个高于上面那条；“10/90%”“25/75%”同理。“50%”是中位数。'
-    : 'Z值表示体重离同身高平均水平有几个标准差：“Z = 0”是平均；±1之间约占68%的孩子，±2之间约95%，±3之间约99.7%。')
+/** 看图说明（一句话） */
+const legendHelp = computed(() => props.standard !== 'cn' ? '中间的「标准体重」线 = 同身高孩子的标准体重，点离它越近越标准。' : '中间的深色线 = 同身高孩子的平均体重；最外面两条线之间 = 正常范围。')
 
 const cnBands = {
   percentile: [
@@ -140,11 +136,15 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 <template>
   <div :class="['growth-chart-wrap', { dark }]">
     <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="chartDescription"></div>
-    <p class="chart-footnote legend-help"><b>怎么看参考线：</b>{{ legendHelp }}<span class="no-print"> 点按或在曲线上滑动，会出现十字准线，显示该身高的参考体重和附近的记录。</span></p>
+    <div class="chart-help"><p class="chart-help-tip">{{ legendHelp }}<span class="no-print">点一下曲线可看具体数字。</span></p></div>
     <p class="chart-footnote">{{ note }}</p>
   </div>
 </template>
 <style scoped>
+.chart-help { padding: 6px 12px 0; font-size: 14px; line-height: 1.7; }
+.chart-help p { margin: 2px 0; }
+.chart-help-tip { font-size: 12.5px; opacity: .75; }
+.dark .chart-help { color: #e6e6ee; }
 .growth-chart-wrap { background: #fbf9fe; border-radius: 10px; padding: 14px 8px 10px; }
 .growth-chart-wrap.dark { background: #121215; }
 .growth-chart-wrap .growth-chart { height: 520px; }
