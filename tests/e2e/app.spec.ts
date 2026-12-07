@@ -1,5 +1,12 @@
 import { expect, test } from '@playwright/test'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 test.use({ colorScheme: 'light' })
+test('直接打开文件入口时显示正确的启动说明', async ({ page }) => {
+  await page.goto(pathToFileURL(resolve('index.html')).href)
+  await expect(page.getByText('这是项目源码入口，不能通过双击 index.html 运行。')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'http://127.0.0.1:5173/', exact: true })).toHaveAttribute('href', 'http://127.0.0.1:5173/')
+})
 test('首启、双孩示例、主题、移动布局与离线重开', async ({ page, context }) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message))
   await page.goto('./')
@@ -44,8 +51,8 @@ test('录入三次、下载验证备份，再在新浏览器恢复', async ({ pa
   const secret = 'test-passphrase-1234'
   await page.getByLabel('备份口令', { exact: true }).fill(secret); await page.getByLabel('再次输入口令').fill(secret)
   const event = page.waitForEvent('download'); await page.getByRole('button', { name: '1. 导出加密备份' }).click(); const file = await event; const path = await file.path(); expect(path).toBeTruthy()
-  await page.locator('input[type=file]').setInputFiles(path!); await page.getByRole('button', { name: '验证：确认这是本机最新备份' }).click(); await expect(page.getByRole('status')).toContainText('备份已解密核对')
+  await page.getByLabel('选择加密备份文件').setInputFiles(path!); await page.getByRole('button', { name: '验证：确认这是本机最新备份' }).click(); await expect(page.getByRole('status')).toContainText('备份已解密核对')
   const newContext = await browser.newContext({ baseURL: String(test.info().project.use.baseURL) }); const fresh = await newContext.newPage(); await fresh.goto('./#settings')
-  await fresh.getByLabel('备份口令', { exact: true }).fill(secret); await fresh.locator('input[type=file]').setInputFiles(path!); await fresh.getByLabel('输入“替换”确认覆盖').fill('替换'); await fresh.getByRole('button', { name: '替换本机数据并恢复' }).click()
+  await fresh.getByLabel('备份口令', { exact: true }).fill(secret); await fresh.getByLabel('选择加密备份文件').setInputFiles(path!); await fresh.getByLabel('输入“替换”确认覆盖').fill('替换'); await fresh.getByRole('button', { name: '替换本机数据并恢复' }).click()
   await expect(fresh.getByText('1 个档案')).toBeVisible(); await expect(fresh.getByText('1 条记录')).toBeVisible(); await newContext.close()
 })
