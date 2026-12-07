@@ -1,10 +1,8 @@
 {
-  "file": "wst423-2022.json",
-  "sha256": "bbd6389dd1b247560e93391d3da60713adf37472ab36278b34e34b989c179ab3",
-  "standard": "WS/T 423-2022",
-  "algorithm": "cn-table-bands-v1",
-  "tables": 12,
-  "rows": 528,
-  "source": "https://www.nhc.gov.cn/cms-search/downFiles/e38068f0a62d4a1eb1bd451414444ec1.pdf",
-  "retrieved": "2026-12-07"
+  "retrieved": "2026-12-07",
+  "datasets": [
+    { "file": "wst423-2022.json", "standard": "WS/T 423-2022", "tables": 24, "rows": 1092, "source": "https://www.nhc.gov.cn/cms-search/downFiles/e38068f0a62d4a1eb1bd451414444ec1.pdf", "sourceSha256": "1fa2f1f0b299028063fc82b58920a2ea058a04aa2bd7e5bf3e17e64e77c067e5" },
+    { "file": "wst612-2018.json", "standard": "WS/T 612-2018", "tables": 2, "rows": 24, "source": "https://www.nhc.gov.cn/ewebeditor/uploadfile/2018/07/20180705095132166.pdf", "sourceSha256": "7664c361515ca125a08a07de16489dea00b41008cc1bc6e2168eaed3673b8b9c" },
+    { "file": "jspe2000.json", "standard": "JSPE 2000 (taikakushisu_v3.3.xlsx)", "source": "https://jspe.umin.jp/medical/chart_dl.html", "sourceSha256": "1ab0ad967b5c298dd7224857c76aed2eca9b99c021595738c779c7979b762e9f" }
+  ]
 }
