@@ -3,14 +3,14 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
 import { AriaComponent, GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
-import { CanvasRenderer } from 'echarts/renderers'
+import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonths, ageMonthsExact, ageText, METRIC_UNITS, unitFactor, unitOf, type UnitPrefs } from '../domain'
 import { getStandard, percentileZ, type LineMode, type StandardId } from '../standards'
 import { cnWfhCurve, cnWfhRange, jpObesityCurve, jpStandardWeight, obesityLines, wfhScore } from '../standards/wfh'
 import type { ChartSeries } from './GrowthChart.vue'
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, CanvasRenderer])
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, CanvasRenderer, SVGRenderer])
 
-const props = withDefaults(defineProps<{ series: ChartSeries[]; dark: boolean; standard: StandardId; lineMode?: LineMode; today: string; unitPrefs?: UnitPrefs }>(), { lineMode: 'percentile', unitPrefs: () => METRIC_UNITS })
+const props = withDefaults(defineProps<{ series: ChartSeries[]; dark: boolean; standard: StandardId; lineMode?: LineMode; today: string; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', lineMode: 'percentile', unitPrefs: () => METRIC_UNITS })
 const emit = defineEmits<{ select: [id: string] }>()
 const root = ref<HTMLDivElement>()
 let chart: echarts.ECharts | undefined
@@ -96,7 +96,8 @@ function saveImage(filename: string) {
 }
 defineExpose({ saveImage })
 onMounted(() => {
-  chart = echarts.init(root.value!)
+  // 报告/打印用 SVG：矢量输出，PDF 中放大不发虚
+  chart = echarts.init(root.value!, undefined, { renderer: props.renderer })
   chart.on('click', event => { const data = event.data as { recordId?: string }; if (data?.recordId) emit('select', data.recordId) })
   observer = new ResizeObserver(() => chart?.resize()); observer.observe(root.value!)
   draw()
@@ -106,7 +107,7 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 <template>
   <div :class="['growth-chart-wrap', { dark }]">
-    <div ref="root" class="growth-chart" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的身高别体重图`"></div>
+    <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的身高别体重图`"></div>
     <p class="chart-footnote">{{ note }}</p>
   </div>
 </template>

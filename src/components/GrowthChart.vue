@@ -3,14 +3,14 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
 import { AriaComponent, GridComponent, LegendComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
-import { CanvasRenderer } from 'echarts/renderers'
+import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonthsExact, ageText, METRIC_UNITS, metricLabels, unitFactor, unitOf, valueOf, type UnitPrefs } from '../domain'
 import { curve, getStandard, projection, score, type LineMode, type StandardId } from '../standards'
 import type { Child, Measurement, Metric } from '../types'
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, MarkLineComponent, CanvasRenderer])
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
-const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean; compareWith?: StandardId; projectionMonths?: number; target?: { low: number; mid: number; high: number }; unitPrefs?: UnitPrefs }>(), { projectionMonths: 12, unitPrefs: () => METRIC_UNITS, lineMode: 'percentile', showProjection: false, zoomable: true })
+const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean; compareWith?: StandardId; projectionMonths?: number; target?: { low: number; mid: number; high: number }; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', projectionMonths: 12, unitPrefs: () => METRIC_UNITS, lineMode: 'percentile', showProjection: false, zoomable: true })
 const emit = defineEmits<{ select: [id: string] }>()
 const root = ref<HTMLDivElement>()
 const zoom = ref(0)
@@ -147,7 +147,8 @@ function saveImage(filename: string) {
 defineExpose({ saveImage })
 
 onMounted(() => {
-  chart = echarts.init(root.value!)
+  // 报告/打印用 SVG：矢量输出，PDF 中放大不发虚
+  chart = echarts.init(root.value!, undefined, { renderer: props.renderer })
   chart.on('click', event => { const data = event.data as { recordId?: string }; if (data?.recordId) emit('select', data.recordId) })
   observer = new ResizeObserver(() => chart?.resize()); observer.observe(root.value!)
   draw()
@@ -157,7 +158,7 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 <template>
   <div :class="['growth-chart-wrap', { dark }]">
-    <div ref="root" class="growth-chart" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的${metricLabels[metric]}曲线，可在表格查看精确记录`"></div>
+    <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的${metricLabels[metric]}曲线，可在表格查看精确记录`"></div>
     <label v-if="zoomable" class="zoom-control no-print"><input v-model.number="zoom" type="range" min="0" max="100" step="1" aria-label="调整缩放"><span>调整缩放</span></label>
     <p v-if="mixedSex" class="chart-footnote">参考线按 {{ reference?.name }} 的生理性别绘制；其他孩子的百分位仍按各自性别计算。</p>
   </div>

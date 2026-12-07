@@ -49,3 +49,8 @@
 .head-row { margin-top: 8px; }
 .head-row label { display: grid; gap: 4px; }
 .head-row input { max-width: 220px; }
+/* PDF 报告：打印时只显示报告 */
+html.report-mode #app{display:none}
+html.report-mode body{background:#fff}
+.report-root{padding:16px 0}
+@media print{.report-root{padding:0}}
