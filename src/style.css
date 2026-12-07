@@ -57,8 +57,9 @@ html.report-mode body{background:#fff}
 /* 卡通布局：插画只作为每页顶部的圆角横幅；正文在纯色底上，文字和控件不压在图上 */
 html[data-skin="bread-hero"]:not([data-theme="dark"]) body .main-shell::before{display:none}
 html[data-skin="bread-hero"][data-skin]:not([data-theme="dark"]) body{background:#fff9ed}
-html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{content:"";display:block;height:190px;margin:0 0 26px;border-radius:28px;border:3px solid #fff;box-shadow:0 4px 0 #efd9ac,0 10px 24px #ad7d3514;background:url("/bread-family.webp") center 32%/cover no-repeat}
-@media(max-width:760px){html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{height:118px;border-radius:20px;margin-bottom:18px}}
+/* 横幅按原图比例完整显示（不裁切）；宽屏时限高，两侧用同图淡化版本填充 */
+html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{content:"";display:block;aspect-ratio:1672/941;max-height:340px;width:100%;margin:0 0 26px;border-radius:28px;border:3px solid #fff;box-shadow:0 4px 0 #efd9ac,0 10px 24px #ad7d3514;background:url("/bread-family.webp") center/contain no-repeat,linear-gradient(#fff9edb8,#fff9edb8),url("/bread-family.webp") center/cover no-repeat}
+@media(max-width:760px){html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{border-radius:20px;margin-bottom:18px}}
 @media print{html main::before{display:none!important}}
 
 .brand>span{white-space:nowrap;font-size:18px;letter-spacing:0}
