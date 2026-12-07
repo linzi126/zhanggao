@@ -22,11 +22,22 @@ export function ageMonths(birth: string, date: string): number {
   if (d.getUTCDate() < Math.min(b.getUTCDate(), last)) months--
   return months
 }
-/** 实际月龄（小数）= 日龄 ÷ 30.4375，用于在标准年龄行之间插值 */
+/** 第 n 个月满日（按日历；月底出生取当月最后一天） */
+function monthiversary(b: Date, n: number): Date {
+  const y = b.getUTCFullYear(), m = b.getUTCMonth() + n
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  return new Date(Date.UTC(y, m, Math.min(b.getUTCDate(), last), 12))
+}
+/**
+ * 实际月龄（小数）= 已满日历月数 + 本月已过天数 ÷ 本月天数。
+ * 整数部分与 ageMonths()（体检和学会计算表通用的“X岁Y个月”）一致，小数部分用于在标准年龄行之间插值。
+ */
 export function ageMonthsExact(birth: string, date: string): number {
-  const days = (parseDate(date).getTime() - parseDate(birth).getTime()) / 86_400_000
-  if (days < 0) throw new Error('测量日期不能早于出生日期')
-  return days / 30.4375
+  const b = parseDate(birth), d = parseDate(date)
+  if (d < b) throw new Error('测量日期不能早于出生日期')
+  const m = ageMonths(birth, date)
+  const start = monthiversary(b, m), next = monthiversary(b, m + 1)
+  return m + (d.getTime() - start.getTime()) / (next.getTime() - start.getTime())
 }
 export function ageText(birth: string, date: string): string {
   const m = ageMonths(birth, date)

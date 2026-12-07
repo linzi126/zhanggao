@@ -1,6 +1,7 @@
 import type { Metric, Sex } from '../types'
 import { normalCdf, percentileZ, valueFromLms, zFromLms, type Lms } from './lms'
 import { wst423 } from './cn-wst423'
+import { jspe2000 } from './jp-jspe2000'
 import type { Segment, StandardId, StandardPack } from './types'
 
 export type { Segment, StandardId, StandardPack } from './types'
@@ -20,23 +21,9 @@ const lihui2009: Segment = {
   tables: {},
 }
 
-/** 日本小児内分泌学会 2000年度データに基づく 0–18 歳の体格標準値。LMS参数待从学会公开资料录入核对。 */
-const jspe2000: Segment = {
-  id: 'jp-jspe-2000',
-  label: 'JSPE 2000',
-  title: '日本小児内分泌学会 日本人小児の体格標準値（2000年度データ）',
-  publisher: '日本小児内分泌学会',
-  fromMonth: 0,
-  toMonth: 216,
-  status: 'pending',
-  lmsOrigin: 'published',
-  note: '0–18岁一段式。学会公开的LMS参数尚未录入核对，暂不评分。',
-  tables: {},
-}
-
 export const standards: StandardPack[] = [
   { id: 'cn', name: '中国标准', summary: '0–7岁 WS/T 423-2022；7–18岁 李辉2009（核实中）', segments: [wst423, lihui2009] },
-  { id: 'jp', name: '日本标准', summary: '0–18岁 日本小儿内分泌学会 2000年数据（核实中）', segments: [jspe2000] },
+  { id: 'jp', name: '日本标准', summary: '0–17岁6个月 日本小儿内分泌学会・日本成长学会 2000年度数据', segments: [jspe2000] },
 ]
 
 export const DEFAULT_STANDARD: StandardId = 'cn'
@@ -55,6 +42,7 @@ export function segmentAt(id: StandardId, ageMonths: number): Segment | undefine
 
 /** 按实际月龄取 LMS：相邻年龄行线性插值；断点（如24月体位切换）前不跨越插值；末行之后沿用末行直到段尾。 */
 export function lmsAt(segment: Segment, sex: Sex, metric: Metric, ageMonths: number): Lms | null {
+  if (segment.status === 'ready' && segment.lms) return ageMonths >= segment.fromMonth && ageMonths < segment.toMonth ? segment.lms(sex, metric, ageMonths) : null
   const rows = segment.tables[`${sex}:${metric}`]?.rows
   if (segment.status !== 'ready' || !rows?.length || ageMonths < segment.fromMonth || ageMonths >= segment.toMonth || ageMonths < rows[0].month) return null
   const last = rows[rows.length - 1]
@@ -96,7 +84,7 @@ export function score(id: StandardId, sex: Sex, metric: Metric, ageMonths: numbe
   const empty = (reason: string): Score => ({ z: null, percentile: null, zLabel: '—', percentileLabel: '—', warning: false, segment, reason })
   if (!segment) return empty('超出该标准的适用年龄')
   if (segment.status !== 'ready') return empty(`${segment.label} 数据核实中，暂不评分`)
-  const lms = lmsAt(segment, sex, metric, ageMonths)
+  const lms = lmsAt(segment, sex, metric, segment.completedMonths ? Math.floor(ageMonths + 1e-9) : ageMonths)
   if (!lms) return empty('该年龄没有此指标的标准数据')
   const z = zFromLms(value, lms)
   const percentile = normalCdf(z) * 100

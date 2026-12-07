@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import reference from '../src/data/wst423-2022.json'
+import jp from '../src/data/jspe2000.json'
+import { jspeLms } from '../src/standards/jp-jspe2000'
 import { ageMonths, ageMonthsExact, makeMeasurement, median3, parseDate, rangeStart, validateAvatar, validateChild, velocity } from '../src/domain'
 import { decryptBackup, encryptBackup, sameData, validateBackup } from '../src/backup'
 import { reminderICS } from '../src/reminder'
@@ -19,7 +21,7 @@ describe('日期、中位数与记录', () => {
   it('中位数排序，不修改原输入', () => { const raw = [102, 100, 101]; expect(median3(raw)).toBe(101); expect(raw).toEqual([102, 100, 101]) })
   it.each([[[1, 2]], [[1, NaN, 2]], [[Infinity, 2, 3]], [[]]])('拒绝无效三次读数 %j', values => expect(() => median3(values)).toThrow())
   it('生日整月边界、月末与闰年', () => { expect(ageMonths('2023-06-15', '2026-06-14')).toBe(35); expect(ageMonths('2023-06-15', '2026-06-15')).toBe(36); expect(ageMonths('2024-01-31', '2024-02-29')).toBe(1); expect(ageMonths('2024-02-29', '2025-02-28')).toBe(12) })
-  it('实际月龄按日龄÷30.4375', () => { expect(ageMonthsExact('2023-01-01', '2024-01-01')).toBeCloseTo(365 / 30.4375, 9) })
+  it('实际月龄：整数部分=已满日历月，小数=本月进度', () => { expect(ageMonthsExact('2023-01-01', '2024-01-01')).toBe(12); expect(ageMonthsExact('2020-05-20', '2024-03-04')).toBeCloseTo(45 + 13 / 29, 9); expect(Math.floor(ageMonthsExact('2023-01-31', '2023-02-27'))).toBe(ageMonths('2023-01-31', '2023-02-27')) })
   it('非法日期/反向日期拒绝', () => { expect(() => parseDate('2026-02-30')).toThrow(); expect(() => ageMonths('2026-01-02', '2026-01-01')).toThrow() })
   it('范围滤镜使用自然月', () => expect(rangeStart('2024-05-31', 3)).toBe('2024-02-29'))
   it('家庭测量：三次原始值、中位数、BMI；不保存评分快照', () => { const r = makeMeasurement(child, input); expect(r.height).toBe(97.5); expect(r.weight).toBe(14.6); expect(r.bmi).toBe(14.6 / 0.975 ** 2); expect(r.trials).toHaveLength(3); expect(r.dayKey).toBe('a:2026-06-15'); expect(r).not.toHaveProperty('scores') })
@@ -76,7 +78,27 @@ describe('标准包与分段', () => {
     expect(segmentAt('cn', 46)!.id).toBe('cn-wst423-2022'); expect(segmentAt('cn', 100)!.id).toBe('cn-lihui-2009')
     const s = score('cn', 'boy', 'height', 100, 125); expect(s.z).toBeNull(); expect(s.reason).toContain('核实中')
   })
-  it('日本：JSPE 2000 一段式，数据录入前不可选', () => { expect(getStandard('jp').segments).toHaveLength(1); expect(isUsable('jp')).toBe(false); expect(isUsable('cn')).toBe(true); expect(score('jp', 'boy', 'height', 46, 100).z).toBeNull() })
+  it('日本：JSPE 2000 一段式已启用，适用至17岁6个月', () => {
+    expect(getStandard('jp').segments).toHaveLength(1); expect(isUsable('jp')).toBe(true)
+    expect(score('jp', 'boy', 'height', 210.9, 170).z).not.toBeNull(); expect(score('jp', 'boy', 'height', 211, 170).z).toBeNull()
+  })
+  it('日本身高：按已满月龄查学会“平均值±SD”表（3岁10个月男 99.15±3.82）', () => {
+    const h = jp.height.boy, mean = h.mean[46], sd = h.sd[46]
+    expect(mean).toBeCloseTo(99.1499, 3); expect(sd).toBeCloseTo(3.8165, 3)
+    expect(score('jp', 'boy', 'height', 46, mean).z).toBeCloseTo(0, 9)
+    expect(score('jp', 'boy', 'height', 46.95, mean + 2 * sd).z).toBeCloseTo(2, 9)
+    expect(jp.height.boy.mean[17 * 12]).toBeCloseTo(170.45, 2); expect(jp.height.girl.mean[17 * 12]).toBeCloseTo(157.9, 2)
+  })
+  it('日本体重 LMS 与学会计算文件缓存值逐项一致', () => {
+    for (const sex of ['boy', 'girl'] as const) for (const [month, L, M, S] of jp.checks.weight[sex]) {
+      if (sex === 'girl' && month === 123 && M > 32.3) continue // 该行为文件内演示分段的边界值，正式公式在123月用 logistic 段
+      const lms = jspeLms(sex, 'weight', month)!
+      expect(lms.L).toBeCloseTo(L, 9); expect(lms.M).toBeCloseTo(M, 9); expect(lms.S).toBeCloseTo(S, 9)
+    }
+  })
+  it('日本 BMI LMS：女0月 L=0.7958 M=12.569 S=0.08897（学会文件缓存值）', () => {
+    const lms = jspeLms('girl', 'bmi', 0)!; expect(lms.L).toBeCloseTo(0.795846301, 9); expect(lms.M).toBeCloseTo(12.56896799, 8); expect(lms.S).toBeCloseTo(0.08896935, 9)
+  })
   it('参考曲线在标准断档处为 null', () => { const pts = curve('cn', 'boy', 'height', 0, 80, 90); expect(pts.find(p => p[0] === 82)![1]).not.toBeNull(); expect(pts.find(p => p[0] === 86)![1]).toBeNull() })
   it('延续参考：沿近12个月平均Z延伸，不跨入核实中的年龄段', () => {
     const z = 0.5, pts = [40, 43, 46].map(age => ({ age, value: valueFromLms(z, lmsAt(wst423, 'boy', 'height', age)!)! }))
