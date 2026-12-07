@@ -8,6 +8,7 @@ import { ageMonthsExact, ageText, allMetrics, unitFactor, displayNumber, display
 import { importCsv, toCsv } from './csv'
 import { makeAvatar } from './avatar'
 import { reminderICS } from './reminder'
+import { copyText } from './clipboard'
 import { DEFAULT_PATH, lastSynced, loadConfig, makeJoinLink, parseJoinHash, rememberDeleted, saveConfig, syncNow, validateConfig } from './sync'
 import { adultHeight, DEFAULT_STANDARD, getStandard, isUsable, score, standards, targetHeight, valueAt, type LineMode, type StandardId } from './standards'
 import type { BackupData, Child, Measurement, MeasurementSource, Metric } from './types'
@@ -102,12 +103,23 @@ async function joinFromLink() {
   if (syncError.value) error.value = `已保存同步设置，但这次同步失败：${syncError.value}`
   else message.value = '已加入家庭同步，数据已更新。以后打开会自动同步，不需要再做任何设置。'
 }
+/** 复制给家人的链接：点一下直接复制；复制不了就把链接显示出来，并可用系统分享发给家人 */
+const joinLink = ref(''), joinCopied = ref(false), canShare = typeof navigator.share === 'function'
+let joinCopiedTimer: ReturnType<typeof setTimeout> | undefined
 async function copyJoinLink() {
   const config = loadConfig(); if (!config) return
-  const link = makeJoinLink(config, location.href)
-  try { await navigator.clipboard.writeText(link); message.value = '链接已复制。发给家人，对方在手机上点开就会自动设置好。链接等同钥匙，只发给家人。' } catch { window.prompt('复制下面的链接发给家人（等同钥匙，只发给家人）：', link) }
+  joinLink.value = makeJoinLink(config, location.href)
+  joinCopied.value = await copyText(joinLink.value)
+  clearTimeout(joinCopiedTimer)
+  if (joinCopied.value) joinCopiedTimer = setTimeout(() => { joinCopied.value = false }, 3000)
 }
-function disableSync() { if (!confirm('断开后这部手机不再自动同步（本机数据和云端数据都会保留）。确定吗？')) return; saveConfig(null); syncOn.value = false; syncAt.value = ''; syncError.value = '' }
+async function shareJoinLink() {
+  const config = loadConfig(); if (!config) return
+  joinLink.value ||= makeJoinLink(config, location.href)
+  try { await navigator.share({ title: '家庭同步链接', text: '点开这个链接，手机就会自动加入家庭同步：', url: joinLink.value }) } catch { /* 用户取消分享 */ }
+}
+function selectAll(e: Event) { const el = e.target as HTMLTextAreaElement; el.select(); el.setSelectionRange(0, el.value.length) }
+function disableSync() { if (!confirm('断开后这部手机不再自动同步（本机数据和云端数据都会保留）。确定吗？')) return; joinLink.value = ''; joinCopied.value = false; saveConfig(null); syncOn.value = false; syncAt.value = ''; syncError.value = '' }
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
 const trendChart = ref<{ saveImage: (filename: string) => void }>()
 const trendView = ref<'chart' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
@@ -542,7 +554,7 @@ onBeforeUnmount(() => {
           <div class="settings-stack"><section class="panel"><h2>设备存储</h2><div class="storage-summary"><span>{{ children.length }} 个档案</span><span>{{ records.length }} 条记录</span><span>数据版本 r{{ revision }}</span></div><p class="muted-text">{{ storageState }}</p><button class="button secondary-button" :disabled="busy" @click="requestStorage">申请持久化存储</button><p class="form-hint">清除网站数据、卸载或更换浏览器可能丢失本机记录。持久化授权不能代替备份。</p></section><section class="panel"><h2>外观与单位</h2><label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><div class="form-grid"><label>身高单位<select v-model="unitPrefs.height" aria-label="身高单位"><option value="cm">厘米 cm</option><option value="in">英寸 in</option></select></label><label>体重单位<select v-model="unitPrefs.weight" aria-label="体重单位"><option value="kg">千克 kg</option><option value="lb">磅 lb</option></select></label></div><p class="form-hint">可混用（例如厘米 + 磅）。记录始终按厘米/千克保存，切换单位不改动数据。</p></section><section class="panel install-panel"><h2>安装到手机桌面</h2><p v-if="installed" class="muted-text">已经是从桌面打开的，无需再安装。</p><template v-else><p class="muted-text">{{ installHelp }}</p><p class="muted-text">安卓：Chrome、Edge、华为/小米/三星自带浏览器都可以。iPhone/iPad：只能用 Safari。安装后数据仍保存在这部手机上，开启云同步可在全家手机间共享。</p><button v-if="installEvent" class="button primary-button" @click="installApp">安装到桌面</button></template></section>
             <section class="panel sync-panel"><h2>云同步（GitHub 私有仓库）</h2>
               <p class="muted-text">多部手机共用同一份数据：每次记录后自动加密，保存到你自己的 GitHub 私有仓库。GitHub 上只有密文，没有家庭口令打不开。每部手机设置一次即可。</p>
-              <template v-if="syncOn"><p><strong>{{ syncLabel }}</strong><span v-if="syncAt"> · {{ new Date(syncAt).toLocaleString('zh-CN') }}</span></p><p v-if="syncError" class="danger-text">{{ syncError }}</p><p class="muted-text">打开应用、记录、修改后都会自动同步。让家人的手机也看到：复制下面的链接发给家人，对方点开即可，不用填任何东西。</p><div class="button-row"><button class="button primary-button" :disabled="demo" @click="copyJoinLink">复制给家人的链接</button><button class="text-button danger-text" @click="disableSync">断开这部手机</button></div></template>
+              <template v-if="syncOn"><p><strong>{{ syncLabel }}</strong><span v-if="syncAt"> · {{ new Date(syncAt).toLocaleString('zh-CN') }}</span></p><p v-if="syncError" class="danger-text">{{ syncError }}</p><p class="muted-text">打开应用、记录、修改后都会自动同步。让家人的手机也看到：复制下面的链接发给家人，对方点开即可，不用填任何东西。</p><div class="button-row"><button class="button primary-button" :disabled="demo" @click="copyJoinLink">{{ joinCopied ? '已复制 ✓' : '复制给家人的链接' }}</button><button v-if="canShare" class="button secondary-button" :disabled="demo" @click="shareJoinLink">发给家人…</button><button class="text-button danger-text" @click="disableSync">断开这部手机</button></div><p v-if="joinCopied" class="form-hint" role="status">已复制，去微信等粘贴发给家人即可。链接等同钥匙，只发给家人。</p><template v-else-if="joinLink"><p class="form-hint" role="status">这台手机不允许自动复制，请长按下面的链接全选复制{{ canShare ? '，或点「发给家人…」' : '' }}：</p><textarea class="join-link" readonly rows="3" :value="joinLink" aria-label="给家人的链接" @focus="selectAll" @click="selectAll"></textarea></template></template>
               <form v-else class="sync-form" @submit.prevent="enableSync"><div class="form-grid"><label>GitHub 用户名<input v-model="syncForm.owner" autocomplete="off" autocapitalize="off" required></label><label>私有仓库名<input v-model="syncForm.repo" autocomplete="off" autocapitalize="off" required></label></div><label>访问令牌<input v-model="syncForm.token" type="password" autocomplete="off" placeholder="github_pat_…" required></label><label>家庭口令 <span class="optional">至少12个字符，每部手机填同一个，忘记无法找回</span><input v-model="syncForm.passphrase" type="password" autocomplete="new-password" minlength="12" required></label><button class="button primary-button" :disabled="busy || demo">开启并同步</button></form>
             </section>
             <section class="panel"><h2>CSV 导入 / 导出</h2><p class="muted-text">开放的 CSV 格式（UTF-8），可用 Excel 或其他成长记录软件打开。每行一次测量，含三次原始读数。CSV 不加密，请妥善保管。</p><button class="button secondary-button" :disabled="!records.length" @click="exportCsv">导出 CSV ↓</button> <input ref="csvInput" class="sr-only" type="file" accept=".csv,text/csv" aria-label="选择CSV文件" @change="readCsv"><button class="button secondary-button" :disabled="busy || demo" @click="csvInput?.click()">导入 CSV ↑</button><p class="form-hint">表头：child, child_id（可选）, sex, birth_date, date, time, source, device, height_cm（或 height_in）, weight_kg（或 weight_lb）, h1_cm…w3_kg, notes。同昵称档案按 ID 或性别和生日匹配；新档案可自动建立；同一孩子同一天已有记录的行会跳过；任何一行有误则整份不导入。</p></section><section class="panel"><h2>安装</h2><p class="form-hint">使用 HTTPS 打开后，可从浏览器菜单“安装应用”或“添加到主屏幕”。首次联网缓存完成后支持离线。</p></section></div>
