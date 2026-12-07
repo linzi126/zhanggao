@@ -1,5 +1,5 @@
 import type { BackupData, Child, Measurement, MeasurementSource } from './types'
-import { MAX_CHILDREN, localDate, makeMeasurement, parseDate, validateAvatar } from './domain'
+import { MAX_CHILDREN, validateParentHeight, localDate, makeMeasurement, parseDate, validateAvatar } from './domain'
 const ITERATIONS = 310_000
 const MAX_BYTES = 10 * 1024 * 1024
 const encoder = new TextEncoder()
@@ -29,10 +29,10 @@ export function validateBackup(value: unknown): BackupData {
     const id = text(c.id, 100), name = text(c.name, 24), birthDate = text(c.birthDate, 10), createdAt = text(c.createdAt, 40)
     parseDate(birthDate)
     if (!id || !name.trim() || childIds.has(id) || !['boy', 'girl'].includes(String(c.sex)) || !Number.isFinite(Date.parse(createdAt)) || birthDate > localDate() || birthDate > exportedAt.slice(0, 10)) return fail()
-    let avatar: string | undefined
-    try { avatar = validateAvatar(c.avatar) } catch { return fail() }
+    let avatar: string | undefined, fatherHeight: number | undefined, motherHeight: number | undefined
+    try { avatar = validateAvatar(c.avatar); fatherHeight = validateParentHeight(c.fatherHeight); motherHeight = validateParentHeight(c.motherHeight) } catch { return fail() }
     childIds.add(id)
-    return { id, name, birthDate, sex: c.sex as Child['sex'], createdAt, ...(avatar ? { avatar } : {}) }
+    return { id, name, birthDate, sex: c.sex as Child['sex'], createdAt, ...(avatar ? { avatar } : {}), ...(fatherHeight ? { fatherHeight } : {}), ...(motherHeight ? { motherHeight } : {}) }
   })
   const measurements: Measurement[] = data.measurements.map(item => {
     const m = object(item), child = children.find(c => c.id === m.childId)

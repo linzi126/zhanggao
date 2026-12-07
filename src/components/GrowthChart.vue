@@ -10,7 +10,7 @@ import type { Child, Measurement, Metric } from '../types'
 echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, MarkLineComponent, CanvasRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
-const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean; compareWith?: StandardId }>(), { lineMode: 'percentile', showProjection: false, zoomable: true })
+const props = withDefaults(defineProps<{ series: ChartSeries[]; metric: Metric; dark: boolean; standard: StandardId; lineMode?: LineMode; showProjection?: boolean; today: string; zoomable?: boolean; compareWith?: StandardId; projectionMonths?: number; target?: { low: number; mid: number; high: number } }>(), { projectionMonths: 12, lineMode: 'percentile', showProjection: false, zoomable: true })
 const emit = defineEmits<{ select: [id: string] }>()
 const root = ref<HTMLDivElement>()
 const zoom = ref(0)
@@ -44,7 +44,7 @@ function xRange() {
   const ages = props.series.flatMap(s => s.records.map(r => ageMonthsExact(s.child.birthDate, r.date)))
   const now = props.series.map(s => ageMonthsExact(s.child.birthDate, props.today))
   const latest = Math.max(...ages, ...now, 1)
-  const end = latest + (props.showProjection ? 12 : 3)
+  const end = Math.min(latest + (props.showProjection ? props.projectionMonths + 3 : 3), 222)
   const max = end > 36 ? Math.ceil(end / 12) * 12 : Math.ceil(end / 3) * 3
   const first = ages.length ? Math.min(...ages) : latest
   const tightest = Math.max(0, Math.min(first, latest - 6) - 3)
@@ -100,11 +100,19 @@ ${getStandard(props.compareWith!).name.replace('标准', '')} ${fmt(other)}` : f
       return { value: [age / scale, Number(r[props.metric].toFixed(2))], recordId: r.id, tip: `${s.child.name}\n${r.date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日')}\n${ageText(s.child.birthDate, r.date)}\n${r[props.metric].toFixed(1)} ${units[props.metric]}\n${rank}${r.source === 'clinic' ? '\n体检记录' : ''}` }
     }).filter(p => p.value[0] * scale >= min - 0.5)
     if (props.showProjection) {
-      const proj = projection(props.standard, s.child.sex, props.metric, s.records.map(r => ({ age: ageMonthsExact(s.child.birthDate, r.date), value: r[props.metric] })))
+      const proj = projection(props.standard, s.child.sex, props.metric, s.records.map(r => ({ age: ageMonthsExact(s.child.birthDate, r.date), value: r[props.metric] })), props.projectionMonths)
       if (proj) series.push({ name: `${s.child.name} 生长预测`, type: 'line', showSymbol: false, silent: true, smooth: true, data: proj.points.map(p => [p.age / scale, Number(p.value.toFixed(2))]), lineStyle: { color: props.dark ? '#9a9a9a' : '#8a8a8a', width: 7, opacity: 0.55, cap: 'round' }, tooltip: { show: false }, z: 2 })
     }
     series.push({ name: s.child.name, type: 'line', data: points, smooth: true, color: stroke, symbol: childSymbols[i % childSymbols.length], symbolSize: 10, lineStyle: { color: stroke, width: 3 }, itemStyle: { color: stroke }, z: 5 })
   })
+  // 遗传靶身高：在横轴末端画竖条（范围）和中点
+  if (props.target && props.metric === 'height' && max >= 180) {
+    const x = (max - 2) / scale, t = props.target, c = props.dark ? '#7bd389' : '#2e7d4f'
+    series.push({ name: '遗传靶身高', type: 'line', data: [[x, t.low], [x, t.high]], showSymbol: false, silent: true, lineStyle: { color: c, width: 10, opacity: 0.35, cap: 'round' }, tooltip: { show: false }, z: 3 })
+    series.push({ name: '遗传靶身高', type: 'line', data: [{ value: [x, t.mid], tip: `遗传靶身高
+${t.mid.toFixed(1)} cm（${t.low.toFixed(1)}–${t.high.toFixed(1)}）` } as never], symbol: 'diamond', symbolSize: 12, itemStyle: { color: c }, label: { show: true, position: 'left', formatter: '遗传靶身高', color: c, fontSize: 11 }, z: 6 })
+    legendLines.push('遗传靶身高')
+  }
   const kind = props.lineMode === 'percentile' ? '' : ' Z值'
   const top = legendLines.length > 5 || (props.compareWith && props.compareWith !== props.standard) ? 78 : 58
   chart.setOption({
@@ -138,7 +146,7 @@ onMounted(() => {
   observer = new ResizeObserver(() => chart?.resize()); observer.observe(root.value!)
   draw()
 })
-watch(() => [props.series, props.metric, props.dark, props.standard, props.compareWith, props.lineMode, props.showProjection, props.today, zoom.value], draw, { deep: true })
+watch(() => [props.series, props.metric, props.dark, props.standard, props.compareWith, props.lineMode, props.showProjection, props.projectionMonths, props.target, props.today, zoom.value], draw, { deep: true })
 onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 <template>

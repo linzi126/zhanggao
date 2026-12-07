@@ -7,7 +7,7 @@ import { decryptBackup, download, encryptBackup } from './backup'
 import { ageMonthsExact, ageText, localDate, makeMeasurement, median3, metricLabels, metrics, postureFor, rangeStart, units, velocity } from './domain'
 import { makeAvatar } from './avatar'
 import { reminderICS } from './reminder'
-import { DEFAULT_STANDARD, getStandard, isUsable, score, standards, type LineMode, type StandardId } from './standards'
+import { adultHeight, DEFAULT_STANDARD, getStandard, isUsable, score, standards, targetHeight, valueAt, type LineMode, type StandardId } from './standards'
 import type { BackupData, Child, Measurement, MeasurementSource, Metric } from './types'
 const GrowthChart = defineAsyncComponent(() => import('./components/GrowthChart.vue'))
 type Tab = 'home' | 'trend' | 'entry' | 'settings'
@@ -22,7 +22,8 @@ function finishPrint() { printing.value = false }
 const tab = ref<Tab>('home'), ready = ref(false), databaseError = ref('')
 const children = ref<Child[]>([]), records = ref<Measurement[]>([]), revision = ref(0), verified = ref(-1)
 const selectedId = ref(''), metric = ref<Metric>('height'), comparison = ref(true), demo = ref(false)
-const lineMode = ref<LineMode>('percentile'), showProjection = ref(false)
+const lineMode = ref<LineMode>('percentile'), projectionMode = ref<'off' | '12' | 'adult'>('off')
+const showProjection = computed(() => projectionMode.value !== 'off'), projectionMonths = computed(() => projectionMode.value === 'adult' ? 240 : 12)
 const today = localDate(), online = ref(navigator.onLine), offlineReady = ref(false), updateAvailable = ref(false)
 function stored(key: string, fallback: string) { try { return localStorage.getItem(key) || fallback } catch { return fallback } }
 function store(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* 浏览器存储不可用时由数据库错误提示处理 */ } }
@@ -43,7 +44,7 @@ const compareWith = computed<StandardId | undefined>(() => compareBoth.value ? (
 const viewStandards = computed<StandardId[]>(() => compareWith.value ? [standardId.value, compareWith.value] : [standardId.value])
 
 // ---------- 建档 / 编辑档案 ----------
-const childForm = reactive({ id: '', name: '', sex: 'boy' as Child['sex'], birthDate: '', avatar: '' })
+const childForm = reactive({ id: '', name: '', sex: 'boy' as Child['sex'], birthDate: '', avatar: '', fatherHeight: '' as Blank, motherHeight: '' as Blank, shareParents: true })
 const editing = computed(() => !!childForm.id)
 
 // ---------- 录入（支持多孩同次测量） ----------
@@ -84,6 +85,17 @@ const yearGroups = computed(() => {
   for (const r of selectedRecords.value) { const y = r.date.slice(0, 4); if (groups.at(-1)?.year !== y) groups.push({ year: y, records: [] }); groups.at(-1)!.records.push(r) }
   return groups
 })
+/** 最终身高：按当前百分位延伸（每个所选标准各一行）+ 遗传靶身高 + 父母在成年人群中的位置 */
+const finalHeight = computed(() => {
+  const child = selected.value
+  if (!child) return { byStandard: [], target: undefined, parents: [] }
+  const pts = selectedRecords.value.map(r => ({ age: ageMonthsExact(child.birthDate, r.date), value: r.height }))
+  const byStandard = viewStandards.value.map(id => ({ id, est: adultHeight(id, child.sex, pts) }))
+  const target = child.fatherHeight && child.motherHeight ? targetHeight(standardId.value, child.sex, child.fatherHeight, child.motherHeight) : undefined
+  const rank = (sex: Child['sex'], v: number) => { const sc = score('jp', sex, 'height', 210, v); return sc.z === null ? '—' : `${sc.percentileLabel} · Z ${sc.zLabel}` }
+  const parents = [...(child.fatherHeight ? [{ label: '父亲', value: child.fatherHeight, rank: rank('boy', child.fatherHeight) }] : []), ...(child.motherHeight ? [{ label: '母亲', value: child.motherHeight, rank: rank('girl', child.motherHeight) }] : [])]
+  return { byStandard, target, parents }
+})
 function ageLabel(child: Child) { try { return ageText(child.birthDate, today) } catch { return '日期待核对' } }
 function latestFor(child: Child) { return recordsOf(child).at(-1) }
 function postureLabel(child: Child) { try { return postureFor(child.birthDate, entry.date) === 'length' ? '卧位身长' : '站立身高' } catch { return '—' } }
@@ -120,7 +132,8 @@ async function refresh() { const s = await state(); children.value = s.children;
 
 function openChildDialog(child?: Child) {
   if (demo.value) return
-  Object.assign(childForm, child ? { id: child.id, name: child.name, sex: child.sex, birthDate: child.birthDate, avatar: child.avatar ?? '' } : { id: '', name: '', sex: 'boy', birthDate: '', avatar: '' })
+  const parents = child ?? children.value.find(c => c.fatherHeight || c.motherHeight)
+  Object.assign(childForm, child ? { id: child.id, name: child.name, sex: child.sex, birthDate: child.birthDate, avatar: child.avatar ?? '' } : { id: '', name: '', sex: 'boy', birthDate: '', avatar: '' }, { fatherHeight: parents?.fatherHeight ?? '', motherHeight: parents?.motherHeight ?? '', shareParents: true })
   error.value = ''
   childDialog.value?.showModal()
 }
@@ -133,8 +146,11 @@ async function pickAvatar(event: Event) {
 async function submitChild() {
   await run(async () => {
     const existing = children.value.find(c => c.id === childForm.id)
-    const child: Child = { id: childForm.id || crypto.randomUUID(), name: childForm.name.trim(), sex: childForm.sex, birthDate: childForm.birthDate, createdAt: existing?.createdAt ?? new Date().toISOString(), ...(childForm.avatar ? { avatar: childForm.avatar } : {}) }
+    const parents = { ...(childForm.fatherHeight !== '' ? { fatherHeight: Number(childForm.fatherHeight) } : {}), ...(childForm.motherHeight !== '' ? { motherHeight: Number(childForm.motherHeight) } : {}) }
+    const child: Child = { id: childForm.id || crypto.randomUUID(), name: childForm.name.trim(), sex: childForm.sex, birthDate: childForm.birthDate, createdAt: existing?.createdAt ?? new Date().toISOString(), ...(childForm.avatar ? { avatar: childForm.avatar } : {}), ...parents }
     if (existing) await updateChild(child); else await addChild(child)
+    // 兄弟姐妹共用父母身高：同步到其他档案
+    if (childForm.shareParents) for (const other of children.value.filter(c => c.id !== child.id && (c.fatherHeight !== parents.fatherHeight || c.motherHeight !== parents.motherHeight))) { const { fatherHeight: _f, motherHeight: _m, ...rest } = other; await updateChild({ ...rest, ...parents }) }
     await refresh(); selectedId.value = child.id; childDialog.value?.close()
     message.value = existing ? '档案已更新。评分会按新的信息重新计算。' : '档案已保存在本机。可以继续为其他孩子建档，或开始首次测量。'
   })
@@ -168,7 +184,7 @@ function saveChartImage() { if (selected.value) trendChart.value?.saveImage(`gro
 function loadDemo() {
   demo.value = true
   const birth = rangeStart(today, 46)
-  const demoChildren: Child[] = [{ id: 'demo-a', name: '小禾', sex: 'boy', birthDate: birth, createdAt: new Date().toISOString() }, { id: 'demo-b', name: '小苗', sex: 'boy', birthDate: birth, createdAt: new Date().toISOString() }]
+  const demoChildren: Child[] = [{ id: 'demo-a', name: '小禾', sex: 'boy', birthDate: birth, createdAt: new Date().toISOString(), fatherHeight: 172, motherHeight: 160 }, { id: 'demo-b', name: '小苗', sex: 'boy', birthDate: birth, createdAt: new Date().toISOString(), fatherHeight: 172, motherHeight: 160 }]
   children.value = demoChildren
   records.value = demoChildren.flatMap((child, j) => Array.from({ length: 7 }, (_, i) => {
     const date = rangeStart(today, 6 - i), months = ageMonthsExact(child.birthDate, date)
@@ -259,10 +275,19 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
           <template v-if="trendView === 'chart'">
             <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ chartTabLabels[m] }}</button></nav>
             <section class="panel">
-              <div class="chart-options no-print"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><label class="checkbox-label"><input v-model="showProjection" type="checkbox">生长预测（12个月）</label></div>
-              <GrowthChart ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :compare-with="compareWith" :line-mode="lineMode" :show-projection="showProjection" :today="today" @select="showRecord" />
+              <div class="chart-options no-print"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><label class="inline-select">生长预测 <select v-model="projectionMode" aria-label="生长预测"><option value="off">关</option><option value="12">未来12个月</option><option value="adult">至成年</option></select></label></div>
+              <GrowthChart ref="trendChart" :series="trendSeries" :metric="metric" :dark="dark && !printing" :standard="standardId" :compare-with="compareWith" :line-mode="lineMode" :show-projection="showProjection" :projection-months="projectionMonths" :target="metric === 'height' && projectionMode === 'adult' && finalHeight.target ? finalHeight.target : undefined" :today="today" @select="showRecord" />
               <p v-if="!selectedRecords.length" class="chart-empty-note">还没有记录。添加测量后会出现在曲线上。</p>
               <p class="chart-footnote">点击实测点查看日期、年龄和百分位；用下方滑杆调整缩放。<template v-if="showProjection">灰色粗线“生长预测”按近12个月平均Z值沿标准曲线延伸，表示“如果保持现在的位置”，不是诊断。</template><template v-if="standardView === 'both'">实线为{{ standard.name }}，虚线为{{ getStandard(compareWith!).name }}。</template></p>
+            </section>
+            <section class="panel final-height">
+              <div class="section-heading"><h2>最终身高预测</h2><button class="text-button no-print" @click="openChildDialog(selected)">{{ selected.fatherHeight || selected.motherHeight ? '修改父母身高' : '填写父母身高' }}</button></div>
+              <div class="final-grid">
+                <div v-for="row in finalHeight.byStandard" :key="row.id" class="final-item"><span>按当前百分位延伸 · {{ getStandard(row.id).name }}</span><strong v-if="row.est.ok">{{ row.est.value.toFixed(1) }} <small>cm</small></strong><strong v-else class="muted">—</strong><small>{{ row.est.ok ? `近12个月平均 Z ${row.est.z >= 0 ? '+' : '−'}${Math.abs(row.est.z).toFixed(2)}，延伸到 ${Math.floor(row.est.atMonths / 12)}岁${row.est.atMonths % 12 ? `${row.est.atMonths % 12}个月` : ''}` : row.est.reason }}</small></div>
+                <div class="final-item"><span>遗传靶身高 · {{ standard.name }}</span><template v-if="finalHeight.target"><strong>{{ finalHeight.target.mid.toFixed(1) }} <small>cm</small></strong><small>范围 {{ finalHeight.target.low.toFixed(1) }}–{{ finalHeight.target.high.toFixed(1) }} cm · {{ finalHeight.target.method }}<br>{{ finalHeight.target.source }}</small></template><template v-else><strong class="muted">—</strong><small>填写父亲和母亲的身高后计算。</small></template></div>
+                <div v-if="finalHeight.parents.length" class="final-item"><span>父母身高在成年人群中的位置</span><p v-for="p in finalHeight.parents" :key="p.label">{{ p.label }} {{ p.value.toFixed(1) }} cm · {{ p.rank }}</p><small>参照{{ getStandard('jp').name }}17岁6个月（学会标准的成年端）。</small></div>
+              </div>
+              <p class="chart-footnote">两种估算都只是参考：百分位延伸假设孩子一直保持现在的位置，青春期早晚会明显改变结果；遗传靶身高只依据父母身高。选择“生长预测：至成年”可在曲线上看到延伸线和靶身高范围。</p>
             </section>
           </template>
           <template v-else>
@@ -327,7 +352,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
     </div>
     <dialog ref="childDialog" class="modal" @close="error = ''"><form @submit.prevent="submitChild"><div class="section-heading"><h2>{{ editing ? '编辑档案' : '认识一棵小树' }}</h2><button class="icon-button" type="button" aria-label="关闭档案窗口" @click="childDialog?.close()">×</button></div><p class="muted-text">使用昵称即可。信息和头像只保存在本机，并随加密备份一起导出。</p>
       <div class="avatar-field"><img v-if="childForm.avatar" :src="childForm.avatar" alt="头像预览" class="avatar-preview"><span v-else class="avatar-preview placeholder">{{ childForm.name.slice(0, 1) || '＋' }}</span><div><label class="button secondary-button avatar-button">选择头像<input class="sr-only" type="file" accept="image/*" aria-label="选择头像图片" @change="pickAvatar"></label><button v-if="childForm.avatar" type="button" class="text-button" @click="childForm.avatar = ''">移除</button><small>自动裁成128×128小图（约10KB），原图不保存。</small></div></div>
-      <label>孩子昵称<input v-model="childForm.name" maxlength="24" required autofocus placeholder="例如：小禾"></label><div class="form-grid"><label>生理性别<select v-model="childForm.sex" required><option value="boy">男孩</option><option value="girl">女孩</option></select></label><label>出生日期<input v-model="childForm.birthDate" type="date" :max="today" required></label></div><p class="form-hint">建档范围为出生至未满18周岁。</p><p v-if="error" class="danger-text" role="alert">{{ error }}</p><button class="button primary-button full-width" :disabled="busy" type="submit">{{ editing ? '保存修改 →' : '创建档案 →' }}</button></form></dialog>
+      <label>孩子昵称<input v-model="childForm.name" maxlength="24" required autofocus placeholder="例如：小禾"></label><div class="form-grid"><label>生理性别<select v-model="childForm.sex" required><option value="boy">男孩</option><option value="girl">女孩</option></select></label><label>出生日期<input v-model="childForm.birthDate" type="date" :max="today" required></label></div><div class="form-grid"><label>父亲身高 <span class="optional">cm，可选</span><input v-model.number="childForm.fatherHeight" type="number" inputmode="decimal" step="0.1" min="120" max="220" placeholder="例如 172"></label><label>母亲身高 <span class="optional">cm，可选</span><input v-model.number="childForm.motherHeight" type="number" inputmode="decimal" step="0.1" min="120" max="220" placeholder="例如 160"></label></div><label v-if="children.length > (editing ? 1 : 0)" class="checkbox-label"><input v-model="childForm.shareParents" type="checkbox">父母身高同时用于其他孩子</label><p class="form-hint">父母身高用于计算遗传靶身高。建档范围为出生至未满18周岁。</p><p v-if="error" class="danger-text" role="alert">{{ error }}</p><button class="button primary-button full-width" :disabled="busy" type="submit">{{ editing ? '保存修改 →' : '创建档案 →' }}</button></form></dialog>
     <dialog ref="restoreDialog" class="modal" @close="pendingBackup = undefined"><div class="section-heading"><h2>备份已成功解密</h2><button class="icon-button" aria-label="关闭备份预览" @click="restoreDialog?.close()">×</button></div><template v-if="pendingBackup"><p class="muted-text">{{ fileName }}</p><div class="backup-preview"><strong>{{ pendingBackup.children.map(c => c.name).join('、') || '无档案' }}</strong><p>{{ pendingBackup.measurements.length }} 条测量 · 版本 r{{ pendingBackup.revision }}</p><small>{{ pendingBackup.exportedAt }} · 已校验结构与原始测量</small></div><button class="button primary-button full-width" :disabled="busy || demo" @click="verifyCurrent">验证：确认这是本机最新备份</button><div class="restore-area"><h3>需要从文件恢复？</h3><p>这会覆盖本机全部档案与测量。若有数据，须先验证它们的当前备份。</p><label>输入“替换”确认覆盖<input v-model="replaceText" autocomplete="off" placeholder="替换"></label><button class="button danger-button full-width" :disabled="busy || replaceText !== '替换' || demo" @click="replaceData">替换本机数据并恢复</button></div></template><p v-if="error" class="danger-text" role="alert">{{ error }}</p></dialog>
   </div>
 </template>

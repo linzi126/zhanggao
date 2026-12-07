@@ -116,24 +116,52 @@ export function curve(id: StandardId, sex: Sex, metric: Metric, z: number, fromM
 }
 
 export interface ProjectionPoint { age: number; value: number }
+/** 最近12个月记录的平均Z（同一标准）；无可评分记录时为 null */
+export function recentZ(id: StandardId, sex: Sex, metric: Metric, points: { age: number; value: number }[]): number | null {
+  if (!points.length) return null
+  const sorted = [...points].sort((a, b) => a.age - b.age), last = sorted[sorted.length - 1]
+  const zs = sorted.filter(p => p.age >= last.age - 12).map(p => score(id, sex, metric, p.age, p.value).z).filter((z): z is number => z !== null)
+  return zs.length ? zs.reduce((a, b) => a + b, 0) / zs.length : null
+}
 /**
- * 生长延续参考：取最近12个月内记录的平均Z，沿同一标准的同一Z曲线向后延伸。
- * 跨标准段或进入核实中的年龄段时停止。仅作趋势参考，不是诊断或成年身高预测。
+ * 生长预测：取最近12个月记录的平均Z，沿同一标准的同一Z曲线向后延伸 horizonMonths 个月（Infinity = 延伸至标准末端）。
+ * 遇到“核实中”或标准未覆盖的年龄即停止；跨越已启用的标准段时继续（Z保持不变，曲线可能有小跳变）。
+ * 只表示“如果保持现在的位置”，不是诊断。
  */
 export function projection(id: StandardId, sex: Sex, metric: Metric, points: { age: number; value: number }[], horizonMonths = 12): { z: number; points: ProjectionPoint[] } | null {
-  if (!points.length) return null
-  const sorted = [...points].sort((a, b) => a.age - b.age)
-  const last = sorted[sorted.length - 1]
-  const segment = segmentAt(id, last.age)
-  const recent = sorted.filter(p => p.age >= last.age - 12).map(p => score(id, sex, metric, p.age, p.value).z).filter((z): z is number => z !== null)
-  if (!segment || !recent.length) return null
-  const z = recent.reduce((a, b) => a + b, 0) / recent.length
+  const z = recentZ(id, sex, metric, points)
+  if (z === null) return null
+  const last = [...points].sort((a, b) => a.age - b.age).at(-1)!
   const out: ProjectionPoint[] = [{ age: last.age, value: last.value }]
-  const end = Math.min(last.age + horizonMonths, segment.toMonth - 1e-3)
-  for (let a = last.age + 0.5; a <= end + 1e-9; a += 0.5) {
+  const end = Math.min(last.age + horizonMonths, 240)
+  for (let a = Math.floor(last.age * 2 + 1) / 2; a <= end + 1e-9; a += 0.5) {
     const v = valueAt(id, sex, metric, a, z)
     if (v === null) break
     out.push({ age: a, value: v })
   }
   return out.length > 1 ? { z, points: out } : null
 }
+
+/** 该标准连续可评分（从 fromMonth 起）的最后月龄；用于“成年身高”估算 */
+export function coverageEnd(id: StandardId, fromMonth: number): number {
+  let end = fromMonth
+  for (const s of getStandard(id).segments) if (s.status === 'ready' && s.fromMonth <= end + 1e-9 && s.toMonth > end) end = s.toMonth
+  return end
+}
+
+export type AdultEstimate = { ok: true; z: number; value: number; atMonths: number } | { ok: false; reason: string }
+/** 按当前百分位（近12个月平均Z）延伸到标准末端（约17.5–18岁）估算成年身高 */
+export function adultHeight(id: StandardId, sex: Sex, points: { age: number; value: number }[]): AdultEstimate {
+  const z = recentZ(id, sex, 'height', points)
+  if (z === null) return { ok: false, reason: '还没有可评分的身高记录' }
+  const last = Math.max(...points.map(p => p.age))
+  const end = coverageEnd(id, last)
+  if (end < 204) {
+    const pending = getStandard(id).segments.find(s => s.fromMonth >= end && s.status !== 'ready')
+    return { ok: false, reason: pending ? `${pending.label}（${pending.fromMonth / 12}岁起）数据核实中，暂无法延伸到成年` : '该标准不覆盖到成年' }
+  }
+  const at = end - 1 / 30
+  const value = valueAt(id, sex, 'height', at, z)
+  return value === null ? { ok: false, reason: '该标准末端无数据' } : { ok: true, z, value, atMonths: Math.floor(at) }
+}
+export { targetHeight, type TargetHeight } from './target'

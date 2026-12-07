@@ -58,6 +58,13 @@ export function validateChild(child: Child, today = localDate(), creating = true
   if (child.birthDate > today) throw new Error('出生日期不能晚于今天')
   if (creating && ageMonths(child.birthDate, today) >= MAX_CREATE_MONTHS) throw new Error('建档范围为出生至未满18周岁')
   validateAvatar(child.avatar)
+  validateParentHeight(child.fatherHeight); validateParentHeight(child.motherHeight)
+}
+/** 父母身高可留空；填写时须为 120–220cm 的数字 */
+export function validateParentHeight(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 120 || value > 220) throw new Error('父母身高请填写120–220cm之间的数值')
+  return Math.round(value * 10) / 10
 }
 export interface MeasurementInput { date: string; time: string; source: MeasurementSource; device: string; posture: 'length' | 'height'; trials: Trial[]; notes: string }
 export function postureFor(birth: string, date: string): 'length' | 'height' { return ageMonths(birth, date) < 24 ? 'length' : 'height' }

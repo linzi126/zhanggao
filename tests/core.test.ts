@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { adultHeight, targetHeight } from '../src/standards'
+import { validateParentHeight } from '../src/domain'
 import reference from '../src/data/wst423-2022.json'
 import jp from '../src/data/jspe2000.json'
 import { jspeLms } from '../src/standards/jp-jspe2000'
@@ -139,4 +141,19 @@ describe('加密备份', () => {
 
 describe('ICS 提醒', () => {
   it('不含孩子个人资料、本地时间、12次月提醒', () => { const file = reminderICS('2026-12-15', '08:00'); expect(file).toContain('DTSTART:20261215T080000\r\n'); expect(file).toContain('RRULE:FREQ=MONTHLY;COUNT=12'); expect(file.includes(child.name)).toBe(false) })
+})
+
+describe('成年身高与遗传靶身高', () => {
+  it('遗传靶身高：日本 Ogata 2007 男±9 女±8；父170 母160 → 男171.5 女158.5', () => {
+    const b = targetHeight('jp', 'boy', 170, 160), g = targetHeight('jp', 'girl', 170, 160)
+    expect(b.mid).toBe(171.5); expect(b.high - b.mid).toBe(9); expect(g.mid).toBe(158.5); expect(g.mid - g.low).toBe(8)
+    expect(targetHeight('cn', 'boy', 170, 160).high).toBe(180)
+  })
+  it('父母身高可空；填写须在120–220cm', () => { expect(validateParentHeight(undefined)).toBeUndefined(); expect(validateParentHeight(172.34)).toBe(172.3); expect(() => validateParentHeight(90)).toThrow() })
+  it('日本标准：按近12个月平均Z延伸到17岁6个月；中国标准在李辉段启用前说明原因', () => {
+    const z = 0.5, pts = [40, 43, 46].map(age => ({ age, value: valueAt('jp', 'boy', 'height', age, z)! }))
+    const est = adultHeight('jp', 'boy', pts)
+    expect(est.ok).toBe(true); if (est.ok) { expect(est.z).toBeCloseTo(0.5, 2); expect(est.atMonths).toBe(210) }
+    const cn = adultHeight('cn', 'boy', pts); expect(cn.ok).toBe(false); if (!cn.ok) expect(cn.reason).toContain('核实中')
+  })
 })
