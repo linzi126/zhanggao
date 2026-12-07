@@ -8,7 +8,7 @@ import { ageMonths, ageMonthsExact, ageText, METRIC_UNITS, unitFactor, unitOf, t
 import { getStandard, percentileZ, type LineMode, type StandardId } from '../standards'
 import { cnWfhCurve, cnWfhRange, jpObesityCurve, jpStandardWeight, obesityLines, wfhScore } from '../standards/wfh'
 import type { ChartSeries } from './GrowthChart.vue'
-import { badge, badgeMark, badgeOffsets, childColors, crosshairText } from './chartKit'
+import { badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag } from './chartKit'
 echarts.use([LineChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, CanvasRenderer, SVGRenderer])
 
 const props = withDefaults(defineProps<{ series: ChartSeries[]; dark: boolean; standard: StandardId; lineMode?: LineMode; today: string; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', lineMode: 'percentile', unitPrefs: () => METRIC_UNITS })
@@ -87,7 +87,7 @@ function draw() {
   if (props.standard === 'cn') {
     note.value = nowMonths.value >= 84 ? 'WS/T 423 身高别体重适用于7岁以下；超出范围时只显示实测点。' : `${posture === 'length' ? '0–2岁 身长别体重（附录A.5/A.6）' : '2–7岁 身高别体重（附录A.7/A.8）'}；每个记录按测量时的年龄选表评分。`
     if (nowMonths.value < 84) for (const band of cnBands[props.lineMode]) {
-      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, lineStyle: { width: band.label === '平均水平' ? 2 : 1.6 }, emphasis: { disabled: true } })
+      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, endLabel: endTag(band.label, z, props.dark ? band.dark : band.light, props.dark), lineStyle: { width: band.label === '平均水平' ? 2 : 1.6 }, emphasis: { disabled: true } })
       legend.push(band.label)
     }
   } else {

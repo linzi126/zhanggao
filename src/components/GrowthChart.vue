@@ -7,7 +7,7 @@ import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonthsExact, ageText, METRIC_UNITS, metricLabels, unitFactor, unitOf, valueOf, type UnitPrefs } from '../domain'
 import { curve, getStandard, projection, score, type LineMode, type StandardId } from '../standards'
 import type { Child, Measurement, Metric } from '../types'
-import { ageLabel, badge, badgeMark, badgeOffsets, childColors, crosshairText } from './chartKit'
+import { ageLabel, badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag } from './chartKit'
 echarts.use([LineChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
@@ -129,7 +129,8 @@ function draw() {
   const addLine = (id: StandardId, name: string, z: number, color: string, width: number, dashed = false) => {
     const data = curve(id, sex, props.metric, z, min, max).map(([age, v]) => [age / scale, v === null ? null : Number((v * k).toFixed(2))])
     if (data.every(d => d[1] === null)) return
-    series.push({ name, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true, data, color, lineStyle: { width, type: dashed ? [7, 4] : 'solid' }, emphasis: { disabled: true }, z: 1 })
+    while (data.length && data[data.length - 1][1] === null) data.pop() // 末端标签要贴在最后一个有数值的点上
+    series.push({ name, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true, data, color, endLabel: dashed ? undefined : endTag(name, z, color, props.dark), lineStyle: { width, type: dashed ? [7, 4] : 'solid' }, emphasis: { disabled: true }, z: 1 })
     if (!legendLines.includes(name)) legendLines.push(name)
   }
   if (props.compareWith && props.compareWith !== props.standard) {

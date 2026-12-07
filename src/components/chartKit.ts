@@ -101,3 +101,10 @@ export function badgeMark(icon: string | undefined, name: string, color: string,
       label: { show: true, formatter: name, position: below ? 'bottom' : 'top', distance: 2, color: '#fff', backgroundColor: color, borderRadius: 8, padding: [2, 6], fontSize: 11, fontWeight: 600 } }],
   }
 }
+
+/** 参考线末端的小标签：一对线分别标“正常上限 / 正常下限”，中位线标“平均”，一眼看出两条线是一对上下限 */
+export function endTag(name: string, z: number, color: string, dark: boolean) {
+  const text = name.startsWith('正常上下限') ? (z > 0 ? '正常上限' : '正常下限') : name === '平均水平' ? '平均' : ''
+  if (!text) return undefined
+  return { show: true, formatter: text, color, fontSize: 11, fontWeight: 600, align: 'right' as const, verticalAlign: (z < 0 ? 'top' : 'bottom') as 'top' | 'bottom', offset: [-6, z < 0 ? 4 : -4], backgroundColor: dark ? '#121215cc' : '#fbf9fecc', padding: [1, 3], borderRadius: 3 }
+}
