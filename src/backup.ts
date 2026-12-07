@@ -39,9 +39,9 @@ export function validateBackup(value: unknown): BackupData {
     const source = (legacy ? 'home' : m.source) as MeasurementSource
     if (!child || !['home', 'clinic'].includes(source) || !Array.isArray(m.trials)) return fail()
     const trials = m.trials.map(item => { const t = object(item); if (typeof t.height !== 'number' || typeof t.weight !== 'number') return fail(); return { height: t.height, weight: t.weight } })
-    const record = makeMeasurement(child, { date: text(m.date, 10), time: text(m.time, 5), source, device: text(m.device, 100), posture: m.posture as Measurement['posture'], trials, notes: text(m.notes, 1000) })
+    const record = makeMeasurement(child, { date: text(m.date, 10), time: text(m.time, 5), source, device: text(m.device, 100), posture: m.posture as Measurement['posture'], trials, notes: text(m.notes, 1000), head: m.head as number | undefined })
     const id = text(m.id, 100), createdAt = text(m.createdAt, 40)
-    if (!id || ids.has(id) || dayKeys.has(record.dayKey) || (!legacy && m.dayKey !== record.dayKey) || !Number.isFinite(Date.parse(createdAt)) || m.height !== record.height || m.weight !== record.weight || !Number.isFinite(Number(m.bmi)) || Math.abs(Number(m.bmi) - record.bmi) > 1e-9) return fail()
+    if (!id || ids.has(id) || dayKeys.has(record.dayKey) || (!legacy && m.dayKey !== record.dayKey) || !Number.isFinite(Date.parse(createdAt)) || m.height !== record.height || m.weight !== record.weight || !Number.isFinite(Number(m.bmi)) || Math.abs(Number(m.bmi) - record.bmi) > 1e-9 || (m.head !== undefined && m.head !== record.head)) return fail()
     ids.add(id); dayKeys.add(record.dayKey)
     return { ...record, id, createdAt }
   })

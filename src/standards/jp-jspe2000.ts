@@ -51,7 +51,7 @@ function weightLms(sex: Sex, a: number): Lms {
 }
 
 export function jspeLms(sex: Sex, metric: Metric, ageMonths: number): Lms | null {
-  if (ageMonths < 0 || ageMonths >= JP_LAST_MONTH + 1) return null
+  if (ageMonths < 0 || ageMonths >= JP_LAST_MONTH + 1 || metric === 'head') return null
   return metric === 'height' ? heightLms(sex, ageMonths) : metric === 'weight' ? weightLms(sex, ageMonths) : bmiLms(sex, ageMonths)
 }
 
@@ -65,6 +65,7 @@ export const jspe2000: Segment = {
   status: 'ready',
   lmsOrigin: 'published',
   completedMonths: true,
+  onlyMetrics: ['height', 'weight', 'bmi'],
   source: data.source,
   note: '数值取自学会公开计算文件 taikakushisu v3.3，评分按“已满月龄”计算，与学会文件一致；适用至17岁6个月。身高为平均值±SD（正态），体重、BMI为学会公布的LMS。',
   lms: jspeLms,

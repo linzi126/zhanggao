@@ -4,7 +4,7 @@ import * as echarts from 'echarts/core'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
 import { AriaComponent, GridComponent, LegendComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import { ageMonthsExact, ageText, METRIC_UNITS, metricLabels, unitFactor, unitOf, type UnitPrefs } from '../domain'
+import { ageMonthsExact, ageText, METRIC_UNITS, metricLabels, unitFactor, unitOf, valueOf, type UnitPrefs } from '../domain'
 import { curve, getStandard, projection, score, type LineMode, type StandardId } from '../standards'
 import type { Child, Measurement, Metric } from '../types'
 echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, MarkLineComponent, CanvasRenderer])
@@ -64,11 +64,13 @@ function draw() {
   const k = unitFactor(props.metric, props.unitPrefs), unit = unitOf(props.metric, props.unitPrefs)
   const series: LineSeriesOption[] = []
   const legendLines: string[] = []
-  const addLine = (id: StandardId, name: string, z: number, color: string, width: number, dashed = false) => series.push({
-    name, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true,
-    data: curve(id, sex, props.metric, z, min, max).map(([age, v]) => [age / scale, v === null ? null : Number((v * k).toFixed(2))]),
-    color, lineStyle: { width, type: dashed ? [7, 4] : 'solid' }, emphasis: { disabled: true }, tooltip: { show: false }, z: 1,
-  })
+  /** 画一条参考线；该标准在可见范围内没有此指标的数据（如日本标准的头围）时不画、不进图例 */
+  const addLine = (id: StandardId, name: string, z: number, color: string, width: number, dashed = false) => {
+    const data = curve(id, sex, props.metric, z, min, max).map(([age, v]) => [age / scale, v === null ? null : Number((v * k).toFixed(2))])
+    if (data.every(d => d[1] === null)) return
+    series.push({ name, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true, data, color, lineStyle: { width, type: dashed ? [7, 4] : 'solid' }, emphasis: { disabled: true }, tooltip: { show: false }, z: 1 })
+    if (!legendLines.includes(name)) legendLines.push(name)
+  }
   if (props.compareWith && props.compareWith !== props.standard) {
     // 中日对比：每个标准只画外侧线（P3/P97 或 ±2）和中位线，避免线太多看不清
     const [outer, mid] = props.lineMode === 'percentile' ? [[-1.880794, 1.880794, '3/97%'], [0, 0, '50%']] as const : [[-2, 2, 'Z = ±2'], [0, 0, 'Z = 0']] as const
@@ -77,12 +79,10 @@ function draw() {
       const short = getStandard(id).name.replace('标准', '')
       addLine(id, `${short} ${outer[2]}`, outer[0], c1, 1.8, dashed); addLine(id, `${short} ${outer[2]}`, outer[1], c1, 1.8, dashed)
       addLine(id, `${short} ${mid[2]}`, 0, c2, 2, dashed)
-      legendLines.push(`${short} ${outer[2]}`, `${short} ${mid[2]}`)
     }
   } else {
     for (const band of bands[props.lineMode]) {
       for (const z of band.z) addLine(props.standard, band.label, z, props.dark ? band.dark : band.light, band.width)
-      legendLines.push(band.label)
     }
   }
   // 标准段切换处（如中国标准7岁）画细竖线
@@ -91,17 +91,19 @@ function draw() {
   const palette = props.dark ? childColors.dark : childColors.light
   props.series.forEach((s, i) => {
     const stroke = palette[i % palette.length]
-    const points = [...s.records].sort((a, b) => a.date.localeCompare(b.date)).map(r => {
-      const age = ageMonthsExact(s.child.birthDate, r.date)
-      const sc = score(props.standard, s.child.sex, props.metric, age, r[props.metric])
+    // 头围等可选指标：只取有数值的记录
+    const records = s.records.filter(r => valueOf(r, props.metric) !== undefined)
+    const points = [...records].sort((a, b) => a.date.localeCompare(b.date)).map(r => {
+      const age = ageMonthsExact(s.child.birthDate, r.date), v = valueOf(r, props.metric)!
+      const sc = score(props.standard, s.child.sex, props.metric, age, v)
       const fmt = (x: typeof sc) => x.z === null ? (x.reason ?? '—') : props.lineMode === 'percentile' ? `${x.percentileLabel.replace(/^P/, '')} %` : `Z = ${x.zLabel}`
-      const other = props.compareWith && props.compareWith !== props.standard ? score(props.compareWith, s.child.sex, props.metric, age, r[props.metric]) : null
+      const other = props.compareWith && props.compareWith !== props.standard ? score(props.compareWith, s.child.sex, props.metric, age, v) : null
       const rank = other ? `${getStandard(props.standard).name.replace('标准', '')} ${fmt(sc)}
 ${getStandard(props.compareWith!).name.replace('标准', '')} ${fmt(other)}` : fmt(sc)
-      return { value: [age / scale, Number((r[props.metric] * k).toFixed(2))], recordId: r.id, tip: `${s.child.name}\n${r.date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日')}\n${ageText(s.child.birthDate, r.date)}\n${(r[props.metric] * k).toFixed(props.metric === 'bmi' ? 2 : 1)} ${props.metric === 'bmi' ? '' : unit}\n${rank}${r.source === 'clinic' ? '\n体检记录' : ''}` }
+      return { value: [age / scale, Number((v * k).toFixed(2))], recordId: r.id, tip: `${s.child.name}\n${r.date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日')}\n${ageText(s.child.birthDate, r.date)}\n${(v * k).toFixed(props.metric === 'bmi' ? 2 : 1)} ${props.metric === 'bmi' ? '' : unit}\n${rank}${r.source === 'clinic' ? '\n体检记录' : ''}` }
     }).filter(p => p.value[0] * scale >= min - 0.5)
     if (props.showProjection) {
-      const proj = projection(props.standard, s.child.sex, props.metric, s.records.map(r => ({ age: ageMonthsExact(s.child.birthDate, r.date), value: r[props.metric] })), props.projectionMonths)
+      const proj = projection(props.standard, s.child.sex, props.metric, records.map(r => ({ age: ageMonthsExact(s.child.birthDate, r.date), value: valueOf(r, props.metric)! })), props.projectionMonths)
       if (proj) series.push({ name: `${s.child.name} 生长预测`, type: 'line', showSymbol: false, silent: true, smooth: true, data: proj.points.map(p => [p.age / scale, Number((p.value * k).toFixed(2))]), lineStyle: { color: props.dark ? '#9a9a9a' : '#8a8a8a', width: 7, opacity: 0.55, cap: 'round' }, tooltip: { show: false }, z: 2 })
     }
     series.push({ name: s.child.name, type: 'line', data: points, smooth: true, color: stroke, symbol: childSymbols[i % childSymbols.length], symbolSize: 10, lineStyle: { color: stroke, width: 3 }, itemStyle: { color: stroke }, z: 5 })
@@ -115,14 +117,17 @@ ${(t.mid * k).toFixed(1)} ${unit}（${(t.low * k).toFixed(1)}–${(t.high * k).t
     legendLines.push('遗传靶身高')
   }
   const kind = props.lineMode === 'percentile' ? '' : ' Z值'
-  const top = legendLines.length > 5 || (props.compareWith && props.compareWith !== props.standard) ? 78 : 58
+  // 没有任何参考线时说明原因（例如日本2000年数据不含头围；中国头围表只到3岁）
+  const missing = props.compareWith && props.compareWith !== props.standard ? [props.standard, props.compareWith].filter(id => !legendLines.some(l => l.startsWith(getStandard(id).name.replace('标准', '')))) : legendLines.length ? [] : [props.standard]
+  const subtext = missing.length ? `${missing.map(id => getStandard(id).name).join('、')}在此年龄范围没有${metricLabels[props.metric]}参考数据，只显示实测点` : ''
+  const top = (legendLines.length > 5 || (props.compareWith && props.compareWith !== props.standard) ? 78 : 58) + (subtext && legendLines.length ? 20 : 0)
   chart.setOption({
     animation: false,
     backgroundColor: 'transparent',
     aria: { enabled: true, description: `${props.series.map(s => s.child.name).join('、')}的${metricLabels[props.metric]}随年龄变化，参考线为${pack.name}${sex === 'boy' ? '男童' : '女童'}${props.lineMode === 'percentile' ? '百分位' : 'Z值'}曲线。精确数值见表格。` },
-    title: { text: `${props.compareWith && props.compareWith !== props.standard ? '中日对比 ' : pack.name}${metricLabels[props.metric]}${kind}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 } },
+    title: { text: `${props.compareWith && props.compareWith !== props.standard ? '中日对比 ' : pack.name}${metricLabels[props.metric]}${kind}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 }, subtext, itemGap: 4, subtextStyle: { color: muted, fontSize: 12 } },
     legend: [
-      { top: 26, left: 'center', data: legendLines, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 12, textStyle: { color: ink, fontSize: 12 } },
+      { top: subtext ? 46 : 26, left: 'center', data: legendLines, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 12, textStyle: { color: ink, fontSize: 12 } },
       { orient: 'vertical', top: top + 8, left: 66, data: props.series.map((s, i) => ({ name: s.child.name, icon: childSymbols[i % childSymbols.length] })), itemWidth: 10, itemHeight: 10, textStyle: { color: ink, fontSize: 13 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', padding: [4, 6] },
     ],
     grid: { left: 58, right: 18, top, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5, backgroundColor: 'transparent' },

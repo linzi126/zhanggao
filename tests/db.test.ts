@@ -75,4 +75,11 @@ describe('CSV 导入导出', () => {
     expect(r.measurements[0].source).toBe('clinic'); expect(r.measurements[0].height).toBeCloseTo(100, 1); expect(r.measurements[0].weight).toBeCloseTo(15, 1); expect(r.measurements[0].notes).toBe('he said "hi"'); expect(r.children[0].name).toBe('Kid, A')
     expect(() => importCsv(text + 'Kid B,,2023-01-01,2026-06-15,39,33,\n', [], new Set())).toThrow('第3行')
   })
+  it('头围列 head_cm / head_in：导出、导入、留空', async () => {
+    const { toCsv, importCsv } = await import('../src/csv')
+    const r = importCsv('child,sex,birth_date,date,height_cm,weight_kg,head_cm\nK,boy,2023-06-15,2025-06-15,88,12.5,48.2\nK,boy,2023-06-15,2025-07-15,89,12.7,\n', [], new Set())
+    expect(r.measurements.map(m => m.head)).toEqual([48.2, undefined])
+    const out = toCsv(r.children, r.measurements); expect(out.split('\r\n')[0]).toContain('head_cm'); expect(importCsv(out, [], new Set()).measurements[0].head).toBe(48.2)
+    expect(importCsv('child,sex,birth_date,date,height_cm,weight_kg,head_in\nK,boy,2023-06-15,2025-06-15,88,12.5,19\n', [], new Set()).measurements[0].head).toBeCloseTo(48.26, 2)
+  })
 })

@@ -204,3 +204,33 @@ describe('身高别体重', () => {
     expect(wfhScore('jp', 'boy', 6, 65, 7).kind).toBe('none')
   })
 })
+
+describe('头围（WS/T 423-2022 附录A.11/A.12、B.11/B.12，0–3岁）', () => {
+  const tbl = reference.tables as unknown as Record<string, { month: number; values: number[] }[]>
+  it('各年龄行：P50 处 Z≈0，与 SD 表中位数一致；36月仍评分，37月起不评分', () => {
+    for (const [sex, a] of [['boy', 'A.11'], ['girl', 'A.12']] as const) for (const row of tbl[a]) expect(Math.abs(score('cn', sex, 'head', row.month, row.values[3]).z!)).toBeLessThan(0.08)
+    expect(score('cn', 'boy', 'head', 36.9, 49.9).z).not.toBeNull()
+    const late = score('cn', 'boy', 'head', 37, 50); expect(late.z).toBeNull(); expect(late.reason).toContain('头围')
+    expect(curve('cn', 'boy', 'head', 0, 30, 40).find(p => p[0] === 38)![1]).toBeNull()
+    expect(score('cn', 'boy', 'head', 12, 46.4).tableRef).toBe('附录A.11 / B.11')
+  })
+  it('日本2000年数据不含头围；身高/体重不受影响', () => {
+    const s = score('jp', 'boy', 'head', 12, 46); expect(s.z).toBeNull(); expect(s.reason).toContain('不含头围')
+    expect(score('jp', 'boy', 'height', 12, 75).z).not.toBeNull()
+    expect(score('cn', 'boy', 'head', 100, 50).reason).toContain('不含头围')
+  })
+  it('头围可选：留空不保存，超范围被拒绝，英寸换算', () => {
+    expect(makeMeasurement(child, input).head).toBeUndefined()
+    expect(makeMeasurement(child, { ...input, head: 49.35 }).head).toBe(49.35)
+    expect(() => makeMeasurement(child, { ...input, head: 80 })).toThrow('头围')
+    expect(toMetric('head', 19.5, { height: 'in', weight: 'kg' })).toBeCloseTo(49.53, 2)
+    expect(displayValue('head', 49.53, { height: 'in', weight: 'kg' })).toBe('19.5 in')
+    expect(displayValue('head', undefined, { height: 'cm', weight: 'kg' })).toBe('—')
+  })
+  it('备份携带头围', () => {
+    const m = { ...makeMeasurement(child, { ...input, head: 49 }), createdAt: '2026-06-15T00:00:00.000Z' }
+    const data: BackupData = { schema: 2, exportedAt: '2026-12-07T00:00:00.000Z', revision: 1, children: [child], measurements: [m] }
+    expect(validateBackup(data).measurements[0].head).toBe(49)
+    expect(() => validateBackup({ ...data, measurements: [{ ...m, head: 99 }] })).toThrow()
+  })
+})

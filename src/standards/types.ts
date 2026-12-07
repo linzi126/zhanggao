@@ -31,6 +31,8 @@ export interface Segment {
   completedMonths?: boolean
   /** 该段只包含这些指标；其余指标显示“该标准不含此指标” */
   onlyMetrics?: Metric[]
+  /** 某指标在本段中提前结束的月龄（不含），例如 WS/T 423 头围只到3岁 */
+  metricToMonth?: Partial<Record<Metric, number>>
 }
 
 export interface StandardPack {

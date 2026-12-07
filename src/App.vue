@@ -4,7 +4,7 @@ import { liveQuery } from 'dexie'
 import { registerSW } from 'virtual:pwa-register'
 import { addChild, db, exportData, importRecords, removeMeasurement, restoreBackup, saveMeasurements, state, updateChild, verifyBackup } from './db'
 import { decryptBackup, download, encryptBackup } from './backup'
-import { ageMonthsExact, ageText, displayNumber, displayValue, localDate, makeMeasurement, median3, METRIC_UNITS, metricLabels, metrics, postureFor, rangeStart, toMetric, unitOf, velocity, type UnitPrefs } from './domain'
+import { ageMonthsExact, ageText, allMetrics, displayNumber, displayValue, localDate, makeMeasurement, median3, METRIC_UNITS, metricLabels, metrics, postureFor, rangeStart, toMetric, unitOf, valueOf, velocity, type UnitPrefs } from './domain'
 import { importCsv, toCsv } from './csv'
 import { makeAvatar } from './avatar'
 import { reminderICS } from './reminder'
@@ -35,12 +35,14 @@ const savedStandard = stored('growup-standard', DEFAULT_STANDARD) as StandardId
 const standardId = ref<StandardId>(standards.some(s => s.id === savedStandard) && isUsable(savedStandard) ? savedStandard : DEFAULT_STANDARD)
 const standard = computed(() => getStandard(standardId.value))
 const unitPrefs = ref<UnitPrefs>((() => { try { const u = JSON.parse(stored('growup-units', '{}')); return { height: u.height === 'in' ? 'in' : 'cm', weight: u.weight === 'lb' ? 'lb' : 'kg' } } catch { return { ...METRIC_UNITS } } })())
-const fv = (m: Metric, v: number) => displayValue(m, v, unitPrefs.value), fn = (m: Metric, v: number) => displayNumber(m, v, unitPrefs.value), uo = (m: Metric) => unitOf(m, unitPrefs.value)
+const fv = (m: Metric, v: number | undefined) => displayValue(m, v, unitPrefs.value), fn = (m: Metric, v: number | undefined) => displayNumber(m, v, unitPrefs.value), uo = (m: Metric) => unitOf(m, unitPrefs.value)
 const busy = ref(false), message = ref(''), error = ref(''), saved = ref(false), highlighted = ref('')
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
 const trendChart = ref<{ saveImage: (filename: string) => void }>()
 const trendView = ref<'chart' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
-const chartTabLabels: Record<Metric, string> = { weight: '体重', height: '身高', bmi: 'BMI' }
+const chartTabLabels: Record<Metric, string> = { weight: '体重', height: '身高', head: '头围', bmi: 'BMI' }
+/** 汇总表的列：头围只在有记录时出现 */
+const summaryMetrics = computed<Metric[]>(() => selectedRecords.value.some(r => r.head !== undefined) ? ['height', 'weight', 'head', 'bmi'] : metrics)
 /** 曲线页的标准视图：中国 / 日本 / 中日对比（对比时以设置中的标准为主，另一标准为虚线） */
 const standardView = computed<'cn' | 'jp' | 'both'>({ get: () => compareBoth.value ? 'both' : standardId.value, set: v => { compareBoth.value = v === 'both'; if (v !== 'both') standardId.value = v } })
 const compareBoth = ref(false)
@@ -54,7 +56,9 @@ const editing = computed(() => !!childForm.id)
 // ---------- 录入（支持多孩同次测量） ----------
 const blankTrials = (n: number) => Array.from({ length: n }, () => ({ height: '' as Blank, weight: '' as Blank }))
 const entry = reactive({ date: today, time: '08:00', source: 'home' as MeasurementSource, device: '', notes: '' })
-const entryKids = reactive<Record<string, { include: boolean; trials: { height: Blank; weight: Blank }[] }>>({})
+/** 头围录入框只对3岁以下默认展开（中国标准头围表0–3岁） */
+const headOpen = reactive<Record<string, boolean>>({})
+const entryKids = reactive<Record<string, { include: boolean; trials: { height: Blank; weight: Blank }[]; head: Blank }>>({})
 const trialCount = computed(() => entry.source === 'home' ? 3 : 1)
 const conditions = ref(false), password = ref(''), passwordConfirm = ref(''), pendingBackup = ref<BackupData>(), replaceText = ref(''), fileInput = ref<HTMLInputElement>(), fileName = ref('')
 const storageState = ref('尚未申请'), reminderDate = ref(today), reminderTime = ref('08:00')
@@ -74,13 +78,13 @@ const prettyDate = computed(() => new Intl.DateTimeFormat('zh-CN', { year: 'nume
 
 function scoreOf(record: Measurement, m: Metric) {
   const child = children.value.find(c => c.id === record.childId)
-  if (!child) return score(standardId.value, 'boy', m, -1, 1)
-  return score(standardId.value, child.sex, m, ageMonthsExact(child.birthDate, record.date), record[m])
+  return scoreWith(record, m, standardId.value)
 }
 function scoreWith(record: Measurement, m: Metric, id: StandardId) {
   const child = children.value.find(c => c.id === record.childId)
-  if (!child) return score(id, 'boy', m, -1, 1)
-  return score(id, child.sex, m, ageMonthsExact(child.birthDate, record.date), record[m])
+  const v = valueOf(record, m)
+  if (!child || v === undefined) return { ...score(id, 'boy', m, -1, 1), reason: child ? '本次未测量' : '找不到孩子档案' }
+  return score(id, child.sex, m, ageMonthsExact(child.birthDate, record.date), v)
 }
 function rankText(record: Measurement, m: Metric, id: StandardId) { const sc = scoreWith(record, m, id); return sc.z === null ? '—' : lineMode.value === 'percentile' ? `${sc.percentileLabel.replace(/^P/, '')} %` : `Z ${sc.zLabel}` }
 /** 汇总表按年份分组，新记录在后（与参考应用一致：从出生起顺序阅读） */
@@ -103,6 +107,7 @@ const finalHeight = computed(() => {
 function ageLabel(child: Child) { try { return ageText(child.birthDate, today) } catch { return '日期待核对' } }
 function latestFor(child: Child) { return recordsOf(child).at(-1) }
 function postureLabel(child: Child) { try { return postureFor(child.birthDate, entry.date) === 'length' ? '卧位身长' : '站立身高' } catch { return '—' } }
+function isUnderThree(child: Child) { try { return ageMonthsExact(child.birthDate, entry.date) < 37 } catch { return false } }
 function medianFor(id: string) {
   const kid = entryKids[id]
   if (!kid || kid.trials.some(t => t.height === '' || t.weight === '')) return null
@@ -167,10 +172,10 @@ async function submitMeasurement() {
     if (entry.source === 'home' && !conditions.value) throw new Error('请先确认同一设备、同时段和规范体位')
     const batch = entryChildren.value.map(child => {
       const kid = entryKids[child.id]
-      try { return makeMeasurement(child, { ...entry, posture: postureFor(child.birthDate, entry.date), trials: kid.trials.map(t => ({ height: toMetric('height', Number(t.height), unitPrefs.value), weight: toMetric('weight', Number(t.weight), unitPrefs.value) })) }) } catch (e) { throw new Error(`${child.name}：${e instanceof Error ? e.message : '数据无效'}`) }
+      try { return makeMeasurement(child, { ...entry, posture: postureFor(child.birthDate, entry.date), trials: kid.trials.map(t => ({ height: toMetric('height', Number(t.height), unitPrefs.value), weight: toMetric('weight', Number(t.weight), unitPrefs.value) })), head: kid.head === '' ? undefined : toMetric('head', Number(kid.head), unitPrefs.value) }) } catch (e) { throw new Error(`${child.name}：${e instanceof Error ? e.message : '数据无效'}`) }
     })
     await saveMeasurements(batch); await refresh(); saved.value = true
-    for (const child of entryChildren.value) entryKids[child.id].trials = blankTrials(trialCount.value)
+    for (const child of entryChildren.value) { entryKids[child.id].trials = blankTrials(trialCount.value); entryKids[child.id].head = '' }
     conditions.value = false; entry.notes = ''
     message.value = `已保存 ${batch.length} 个孩子的测量。下一步：导出并验证加密备份。`
   })
@@ -209,7 +214,11 @@ function loadDemo() {
     const date = rangeStart(today, 6 - i), months = ageMonthsExact(child.birthDate, date)
     const height = 100 + (months - 40) * 0.6 - j * 1.4, weight = 15.4 + (months - 40) * 0.15 - j * 0.5
     return makeMeasurement(child, { date, time: '08:00', source: 'home', device: '示例身高尺 + 体重秤', posture: 'height', trials: [{ height, weight }, { height: height + 0.1, weight: weight + 0.1 }, { height: height - 0.1, weight: weight - 0.1 }], notes: '虚构示例，仅用于体验。' })
-  })).sort((a, b) => a.date.localeCompare(b.date))
+  })).concat(demoChildren.flatMap((child, j) => [[12, 76, 10, 46.3], [18, 82, 11.1, 47.4], [24, 87.6, 12.3, 48.2], [36, 96.2, 14.2, 49.4]].map(([m, h, w, head]) => {
+    // 虚构的婴幼儿体检记录（含头围），仅用于体验
+    const date = rangeStart(today, 46 - m)
+    return makeMeasurement(child, { date, time: '10:00', source: 'clinic', device: '示例体检', posture: postureFor(child.birthDate, date), trials: [{ height: h - j * 1.2, weight: w - j * 0.4 }], head: head - j * 0.5, notes: '虚构示例，仅用于体验。' })
+  }))).sort((a, b) => a.date.localeCompare(b.date))
   selectedId.value = 'demo-a'; navigate('home')
 }
 async function exitDemo() { demo.value = false; await run(refresh); navigate('home') }
@@ -219,7 +228,7 @@ watch([theme, dark], () => { document.documentElement.dataset.theme = dark.value
 watch(standardId, value => store('growup-standard', value))
 watch(unitPrefs, value => store('growup-units', JSON.stringify(value)), { deep: true })
 // 新孩子默认加入本次录入；来源切换时调整读数行数
-watch(children, list => { for (const c of list) if (!entryKids[c.id]) entryKids[c.id] = { include: true, trials: blankTrials(trialCount.value) } }, { immediate: true })
+watch(children, list => { for (const c of list) if (!entryKids[c.id]) entryKids[c.id] = { include: true, trials: blankTrials(trialCount.value), head: '' } }, { immediate: true })
 watch(trialCount, n => { for (const kid of Object.values(entryKids)) kid.trials = blankTrials(n) })
 watch(latest, last => { if (!entry.device && last && last.source === 'home') { entry.device = last.device; entry.time = last.time } })
 let unsubscribe: (() => void) | undefined
@@ -293,7 +302,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
             <div class="segmented" aria-label="参考线类型"><button :class="{ active: lineMode === 'percentile' }" @click="lineMode = 'percentile'">百分位</button><button :class="{ active: lineMode === 'z' }" @click="lineMode = 'z'">Z值</button></div>
           </div>
           <template v-if="trendView === 'chart'">
-            <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in metrics" :key="m" :class="{ active: !wfhTab && metric === m }" @click="metric = m; wfhTab = false">{{ chartTabLabels[m] }}</button><button :class="{ active: wfhTab }" @click="wfhTab = true">身高别体重</button></nav>
+            <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in allMetrics" :key="m" :class="{ active: !wfhTab && metric === m }" @click="metric = m; wfhTab = false">{{ chartTabLabels[m] }}</button><button :class="{ active: wfhTab }" @click="wfhTab = true">身高别体重</button></nav>
             <section class="panel">
               <div class="chart-options no-print"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><label class="inline-select">生长预测 <select v-model="projectionMode" aria-label="生长预测"><option value="off">关</option><option value="12">未来12个月</option><option value="adult">至成年</option></select></label></div>
               <WeightHeightChart v-if="wfhTab" ref="wfhChart" :series="trendSeries" :dark="dark && !printing" :standard="standardId" :line-mode="lineMode" :unit-prefs="unitPrefs" :today="today" @select="showRecord" />
@@ -312,12 +321,12 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
             </section>
           </template>
           <template v-else>
-            <nav class="ref-tabs no-print" aria-label="表格类型"><button :class="{ active: tableTab === 'summary' }" @click="tableTab = 'summary'">汇总</button><button v-for="m in metrics" :key="m" :class="{ active: tableTab === m }" @click="tableTab = m; metric = m">{{ metricLabels[m] }}</button></nav>
+            <nav class="ref-tabs no-print" aria-label="表格类型"><button :class="{ active: tableTab === 'summary' }" @click="tableTab = 'summary'">汇总</button><button v-for="m in allMetrics" :key="m" :class="{ active: tableTab === m }" @click="tableTab = m; metric = m">{{ metricLabels[m] }}</button></nav>
             <section class="panel record-panel summary-panel">
               <h2 class="summary-title">{{ selected.name }} · {{ standardView === 'both' ? '中日对比' : standard.name }}{{ tableTab === 'summary' ? '汇总表' : `${metricLabels[tableTab]}表` }}</h2>
               <div v-if="!selectedRecords.length" class="empty-inline">成长故事还没写下第一页。</div>
-              <div v-else-if="tableTab === 'summary'" class="table-scroll"><table class="summary-table"><caption class="sr-only">{{ selected.name }}的测量汇总及百分位</caption><thead><tr><th>日期</th><th v-for="m in metrics" :key="m">{{ metricLabels[m] }}</th></tr></thead><tbody><template v-for="group in yearGroups" :key="group.year"><tr class="year-row"><td :colspan="metrics.length + 1">{{ group.year }}</td></tr><tr v-for="record in group.records" :id="`record-${record.id}`" :key="record.id" :class="{ highlighted: highlighted === record.id }"><td>{{ Number(record.date.slice(5, 7)) }}月{{ Number(record.date.slice(8)) }}日<small>{{ ageText(selected.birthDate, record.date) }}{{ record.source === 'clinic' ? ' · 体检' : '' }}</small></td><td v-for="m in metrics" :key="m">{{ fv(m, record[m]) }}<small v-for="id in viewStandards" :key="id">{{ viewStandards.length > 1 ? getStandard(id).name.replace('标准', '') + ' ' : '' }}{{ rankText(record, m, id) }}</small></td></tr></template></tbody></table></div>
-              <div v-else class="table-scroll"><table><caption class="sr-only">{{ selected.name }}的{{ metricLabels[tableTab] }}及标准分数</caption><thead><tr><th>测量日期</th><th>年龄</th><th>{{ metricLabels[tableTab] }}</th><th v-for="id in viewStandards" :key="id">{{ getStandard(id).name }}<br><small>百分位 · Z</small></th><th>提示</th><th class="no-print">操作</th></tr></thead><tbody><template v-for="record in [...selectedRecords].reverse()" :key="record.id"><tr :id="`record-${record.id}`" :class="{ highlighted: highlighted === record.id }" tabindex="0" @click="highlighted = highlighted === record.id ? '' : record.id" @keydown.enter="highlighted = highlighted === record.id ? '' : record.id"><td>{{ record.date }}<small>{{ record.source === 'clinic' ? '体检' : record.time }}</small></td><td>{{ ageText(selected.birthDate, record.date) }}</td><td><strong>{{ fn(tableTab, record[tableTab]) }}</strong> {{ uo(tableTab) }}</td><td v-for="id in viewStandards" :key="id">{{ scoreWith(record, tableTab, id).percentileLabel }}<small>Z {{ scoreWith(record, tableTab, id).zLabel }} · {{ scoreWith(record, tableTab, id).segment?.label ?? '—' }}</small></td><td><span :class="['score-pill', { caution: scoreWith(record, tableTab, standardId).warning }]">{{ scoreWith(record, tableTab, standardId).z === null ? scoreWith(record, tableTab, standardId).reason : scoreWith(record, tableTab, standardId).warning ? '建议规范复测' : '继续定期记录' }}</span></td><td class="no-print"><button class="text-button" @click.stop="highlighted = highlighted === record.id ? '' : record.id">详情</button></td></tr><tr v-if="highlighted === record.id"><td :colspan="5 + viewStandards.length" class="record-detail"><p>{{ record.source === 'home' ? '三次原始值' : '体检数值' }}：{{ record.trials.map(t => `${fv('height', t.height)} / ${fv('weight', t.weight)}`).join('；') }}</p><p>{{ record.source === 'home' ? '设备' : '机构/场合' }}：{{ record.device }} · {{ record.posture === 'length' ? '卧位身长' : '站立身高' }} · {{ record.time }}</p><p v-for="id in viewStandards" :key="id">{{ getStandard(id).name }}：{{ scoreWith(record, tableTab, id).segment?.title ?? '—' }} · {{ scoreWith(record, tableTab, id).tableRef ?? '' }}</p><p v-if="record.notes">备注：{{ record.notes }}</p><button v-if="!demo" class="text-button danger-text no-print" :disabled="busy" @click="deleteRecord(record)">删除此记录以更正（需先备份）</button></td></tr></template></tbody></table></div>
+              <div v-else-if="tableTab === 'summary'" class="table-scroll"><table class="summary-table"><caption class="sr-only">{{ selected.name }}的测量汇总及百分位</caption><thead><tr><th>日期</th><th v-for="m in summaryMetrics" :key="m">{{ metricLabels[m] }}</th></tr></thead><tbody><template v-for="group in yearGroups" :key="group.year"><tr class="year-row"><td :colspan="summaryMetrics.length + 1">{{ group.year }}</td></tr><tr v-for="record in group.records" :id="`record-${record.id}`" :key="record.id" :class="{ highlighted: highlighted === record.id }"><td>{{ Number(record.date.slice(5, 7)) }}月{{ Number(record.date.slice(8)) }}日<small>{{ ageText(selected.birthDate, record.date) }}{{ record.source === 'clinic' ? ' · 体检' : '' }}</small></td><td v-for="m in summaryMetrics" :key="m">{{ fv(m, valueOf(record, m)) }}<small v-for="id in viewStandards" :key="id">{{ viewStandards.length > 1 ? getStandard(id).name.replace('标准', '') + ' ' : '' }}{{ rankText(record, m, id) }}</small></td></tr></template></tbody></table></div>
+              <div v-else class="table-scroll"><table><caption class="sr-only">{{ selected.name }}的{{ metricLabels[tableTab] }}及标准分数</caption><thead><tr><th>测量日期</th><th>年龄</th><th>{{ metricLabels[tableTab] }}</th><th v-for="id in viewStandards" :key="id">{{ getStandard(id).name }}<br><small>百分位 · Z</small></th><th>提示</th><th class="no-print">操作</th></tr></thead><tbody><template v-for="record in [...selectedRecords].reverse()" :key="record.id"><tr :id="`record-${record.id}`" :class="{ highlighted: highlighted === record.id }" tabindex="0" @click="highlighted = highlighted === record.id ? '' : record.id" @keydown.enter="highlighted = highlighted === record.id ? '' : record.id"><td>{{ record.date }}<small>{{ record.source === 'clinic' ? '体检' : record.time }}</small></td><td>{{ ageText(selected.birthDate, record.date) }}</td><td><strong>{{ fn(tableTab, valueOf(record, tableTab)) }}</strong> {{ valueOf(record, tableTab) === undefined ? '' : uo(tableTab) }}</td><td v-for="id in viewStandards" :key="id">{{ scoreWith(record, tableTab, id).percentileLabel }}<small>Z {{ scoreWith(record, tableTab, id).zLabel }} · {{ scoreWith(record, tableTab, id).segment?.label ?? '—' }}</small></td><td><span :class="['score-pill', { caution: scoreWith(record, tableTab, standardId).warning }]">{{ scoreWith(record, tableTab, standardId).z === null ? scoreWith(record, tableTab, standardId).reason : scoreWith(record, tableTab, standardId).warning ? '建议规范复测' : '继续定期记录' }}</span></td><td class="no-print"><button class="text-button" @click.stop="highlighted = highlighted === record.id ? '' : record.id">详情</button></td></tr><tr v-if="highlighted === record.id"><td :colspan="5 + viewStandards.length" class="record-detail"><p>{{ record.source === 'home' ? '三次原始值' : '体检数值' }}：{{ record.trials.map(t => `${fv('height', t.height)} / ${fv('weight', t.weight)}`).join('；') }}</p><p>{{ record.source === 'home' ? '设备' : '机构/场合' }}：{{ record.device }} · {{ record.posture === 'length' ? '卧位身长' : '站立身高' }} · {{ record.time }}</p><p v-for="id in viewStandards" :key="id">{{ getStandard(id).name }}：{{ scoreWith(record, tableTab, id).segment?.title ?? '—' }} · {{ scoreWith(record, tableTab, id).tableRef ?? '' }}</p><p v-if="record.head !== undefined">头围：{{ fv('head', record.head) }}</p><p v-if="record.notes">备注：{{ record.notes }}</p><button v-if="!demo" class="text-button danger-text no-print" :disabled="busy" @click="deleteRecord(record)">删除此记录以更正（需先备份）</button></td></tr></template></tbody></table></div>
             </section>
           </template>
           <section class="method-note"><h3>这些数字怎么来的？</h3><p>按孩子的生理性别和月龄，从所选标准取 L、M、S 三个参数，计算 Z = ((X/M)<sup>L</sup> − 1)/(L·S)，百分位 = Φ(Z)。中国标准 0–7 岁用 WS/T 423-2022（原文只公布百分位表和标准差表，本应用逐行拟合 LMS，与原表偏差 &lt; 0.08），7–18 岁身高用 WS/T 612-2018（按周岁，正态分布；该标准不含体重和BMI）；日本标准用日本小儿内分泌学会・日本成长学会 2000 年度数据，数值和算法取自学会公开的计算文件，按“已满月龄”计算，与日本体检常用工具一致。</p><p>身高/体重 Z&lt;−2 或 ≥+2、BMI Z&lt;−2 或 ≥+1 时提示规范复测；只作家庭关注提醒，不能诊断。两国标准来自不同人群，同一测量的百分位不同是正常的。</p></section>
@@ -343,6 +352,7 @@ onBeforeUnmount(() => { unsubscribe?.(); db.close(); window.removeEventListener(
                 <div class="trial-header"><span>{{ entry.source === 'home' ? '连续三次' : '体检数值' }}</span><span>身长 / 身高 <small>{{ uo('height') }}</small></span><span>体重 <small>{{ uo('weight') }}</small></span></div>
                 <div v-for="(trial, i) in entryKids[child.id].trials" :key="i" class="trial-row"><span><b>0{{ i + 1 }}</b> {{ entry.source === 'home' ? `第${['一', '二', '三'][i]}次` : '数值' }}</span><input v-model.number="trial.height" :aria-label="`${child.name} 第${i + 1}次身高${unitPrefs.height === 'cm' ? '厘米' : '英寸'}`" type="number" inputmode="decimal" step="0.1" :min="unitPrefs.height === 'cm' ? 30 : 11.8" :max="unitPrefs.height === 'cm' ? 200 : 78.8" placeholder="0.0" required><input v-model.number="trial.weight" :aria-label="`${child.name} 第${i + 1}次体重${unitPrefs.weight === 'kg' ? '千克' : '磅'}`" type="number" inputmode="decimal" step="0.01" :min="unitPrefs.weight === 'kg' ? 1 : 2.2" :max="unitPrefs.weight === 'kg' ? 150 : 330" placeholder="0.0" required></div>
                 <div v-if="entry.source === 'home'" class="trial-summary"><span>中位数</span><strong>{{ medianFor(child.id) ? fn('height', medianFor(child.id)!.height) : '—' }} <small>{{ uo('height') }}</small></strong><strong>{{ medianFor(child.id) ? fn('weight', medianFor(child.id)!.weight) : '—' }} <small>{{ uo('weight') }}</small></strong></div>
+                <div class="head-row"><button v-if="!headOpen[child.id] && entryKids[child.id].head === '' && !isUnderThree(child)" type="button" class="text-button" @click="headOpen[child.id] = true">＋ 头围（选填）</button><label v-else>头围 <span class="optional">选填 · {{ uo('head') }}</span><input v-model.number="entryKids[child.id].head" :aria-label="`${child.name} 头围${unitPrefs.height === 'cm' ? '厘米' : '英寸'}`" type="number" inputmode="decimal" step="0.1" :min="unitPrefs.height === 'cm' ? 25 : 9.9" :max="unitPrefs.height === 'cm' ? 65 : 25.6" placeholder="软尺经眉弓上缘、枕骨最突处绕头一周"></label></div>
               </div>
               <p v-if="!entryChildren.length" class="danger-text">请至少选择一个孩子。</p>
               <p v-if="entry.source === 'home'" class="form-hint">本应用质控：三次身高最大差≤0.5cm，体重最大差≤0.2kg（英制按换算后判断）。超出时先调整姿势或设备，再重测。</p>

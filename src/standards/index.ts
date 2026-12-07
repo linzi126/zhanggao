@@ -29,6 +29,8 @@ export function segmentAt(id: StandardId, ageMonths: number): Segment | undefine
 
 /** 按实际月龄取 LMS：相邻年龄行线性插值；断点（如24月体位切换）前不跨越插值；末行之后沿用末行直到段尾。 */
 export function lmsAt(segment: Segment, sex: Sex, metric: Metric, ageMonths: number): Lms | null {
+  const end = segment.metricToMonth?.[metric]
+  if (end !== undefined && ageMonths >= end) return null
   if (segment.status === 'ready' && segment.lms) return ageMonths >= segment.fromMonth && ageMonths < segment.toMonth ? segment.lms(sex, metric, ageMonths) : null
   const rows = segment.tables[`${sex}:${metric}`]?.rows
   if (segment.status !== 'ready' || !rows?.length || ageMonths < segment.fromMonth || ageMonths >= segment.toMonth || ageMonths < rows[0].month) return null
@@ -66,12 +68,16 @@ export function formatPercentile(p: number): string {
   return `P${p < 10 || p > 90 ? p.toFixed(1) : p.toFixed(0)}`
 }
 
+const metricName: Record<Metric, string> = { height: '身高', weight: '体重', bmi: 'BMI', head: '头围' }
+
 export function score(id: StandardId, sex: Sex, metric: Metric, ageMonths: number, value: number): Score {
   const segment = segmentAt(id, ageMonths)
   const empty = (reason: string): Score => ({ z: null, percentile: null, zLabel: '—', percentileLabel: '—', warning: false, segment, reason })
   if (!segment) return empty('超出该标准的适用年龄')
   if (segment.status !== 'ready') return empty(`${segment.label} 数据核实中，暂不评分`)
-  if (segment.onlyMetrics && !segment.onlyMetrics.includes(metric)) return empty(`${segment.label} 不含${metric === 'weight' ? '体重' : 'BMI'}，此年龄不评分`)
+  if (segment.onlyMetrics && !segment.onlyMetrics.includes(metric)) return empty(`${segment.label} 不含${metricName[metric]}，此年龄不评分`)
+  const end = segment.metricToMonth?.[metric]
+  if (end !== undefined && ageMonths >= end) return empty(`${segment.label} ${metricName[metric]}只适用于${end - 1}月龄以内`)
   const lms = lmsAt(segment, sex, metric, segment.completedMonths ? Math.floor(ageMonths + 1e-9) : ageMonths)
   if (!lms) return empty('该年龄没有此指标的标准数据')
   const z = zFromLms(value, lms)
@@ -95,7 +101,7 @@ export const referenceLines: Record<LineMode, { label: string; z: number; weight
 /** 参考曲线采样：不可评分的年龄返回 null，使曲线在标准断档处断开 */
 export function curve(id: StandardId, sex: Sex, metric: Metric, z: number, fromMonth: number, toMonth: number, step = 0.25): [number, number | null][] {
   const points: [number, number | null][] = []
-  const boundaries = getStandard(id).segments.flatMap(s => [s.fromMonth, s.toMonth]).concat(getStandard(id).segments.flatMap(s => !s.breakMetrics || s.breakMetrics.includes(metric) ? s.breaks ?? [] : []))
+  const boundaries = getStandard(id).segments.flatMap(s => [s.fromMonth, s.toMonth]).concat(getStandard(id).segments.flatMap(s => !s.breakMetrics || s.breakMetrics.includes(metric) ? s.breaks ?? [] : []), getStandard(id).segments.flatMap(s => s.metricToMonth?.[metric] ?? []))
   const ages = new Set<number>()
   for (let a = Math.max(0, fromMonth); a <= toMonth + 1e-9; a += step) ages.add(Math.round(a * 1000) / 1000)
   for (const b of boundaries) if (b > fromMonth && b < toMonth) { ages.add(b); ages.add(b - 1e-3) }

@@ -1,27 +1,34 @@
 import type { Child, Measurement, MeasurementSource, Metric, Trial } from './types'
+/** 每条记录必有的三个指标 */
 export const metrics: Metric[] = ['height', 'weight', 'bmi']
-export const metricLabels = { height: '身长 / 身高', weight: '体重', bmi: 'BMI' }
-export const units = { height: 'cm', weight: 'kg', bmi: 'kg/m²' }
+/** 图表与表格可选的全部指标（头围为可选记录） */
+export const allMetrics: Metric[] = ['weight', 'height', 'head', 'bmi']
+export const metricLabels: Record<Metric, string> = { height: '身长 / 身高', weight: '体重', bmi: 'BMI', head: '头围' }
+export const units = { height: 'cm', weight: 'kg', bmi: 'kg/m²', head: 'cm' }
+/** 记录中该指标的数值；头围未测时为 undefined */
+export function valueOf(record: Measurement, metric: Metric): number | undefined { const v = record[metric]; return typeof v === 'number' && Number.isFinite(v) ? v : undefined }
 /** 显示单位（可混用）：数据库始终保存厘米/千克，只在显示与录入时换算 */
 export interface UnitPrefs { height: 'cm' | 'in'; weight: 'kg' | 'lb' }
 export const METRIC_UNITS: UnitPrefs = { height: 'cm', weight: 'kg' }
 const CM_PER_IN = 2.54, KG_PER_LB = 0.45359237
 /** 公制值 → 显示单位的系数 */
-export function unitFactor(metric: 'height' | 'weight' | 'bmi', prefs: UnitPrefs): number {
-  return metric === 'height' && prefs.height === 'in' ? 1 / CM_PER_IN : metric === 'weight' && prefs.weight === 'lb' ? 1 / KG_PER_LB : 1
+export function unitFactor(metric: Metric, prefs: UnitPrefs): number {
+  return (metric === 'height' || metric === 'head') && prefs.height === 'in' ? 1 / CM_PER_IN : metric === 'weight' && prefs.weight === 'lb' ? 1 / KG_PER_LB : 1
 }
-export function unitOf(metric: 'height' | 'weight' | 'bmi', prefs: UnitPrefs): string {
-  return metric === 'bmi' ? 'kg/m²' : metric === 'height' ? prefs.height : prefs.weight
+export function unitOf(metric: Metric, prefs: UnitPrefs): string {
+  return metric === 'bmi' ? 'kg/m²' : metric === 'height' || metric === 'head' ? prefs.height : prefs.weight
 }
 /** 显示用数值（不含单位）：身高/体重1位小数，BMI 2位 */
-export function displayNumber(metric: 'height' | 'weight' | 'bmi', value: number, prefs: UnitPrefs): string {
+export function displayNumber(metric: Metric, value: number | undefined, prefs: UnitPrefs): string {
+  if (value === undefined) return '—'
   return (value * unitFactor(metric, prefs)).toFixed(metric === 'bmi' ? 2 : 1)
 }
-export function displayValue(metric: 'height' | 'weight' | 'bmi', value: number, prefs: UnitPrefs): string {
+export function displayValue(metric: Metric, value: number | undefined, prefs: UnitPrefs): string {
+  if (value === undefined) return '—'
   return metric === 'bmi' ? displayNumber(metric, value, prefs) : `${displayNumber(metric, value, prefs)} ${unitOf(metric, prefs)}`
 }
 /** 录入值（显示单位）→ 公制，保留到 0.01 以免英制换算引入长尾小数 */
-export function toMetric(metric: 'height' | 'weight', value: number, prefs: UnitPrefs): number {
+export function toMetric(metric: 'height' | 'weight' | 'head', value: number, prefs: UnitPrefs): number {
   return Math.round(value / unitFactor(metric, prefs) * 100) / 100
 }
 export const MAX_CHILDREN = 12
@@ -88,7 +95,7 @@ export function validateParentHeight(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 120 || value > 220) throw new Error('父母身高请填写120–220cm之间的数值')
   return Math.round(value * 10) / 10
 }
-export interface MeasurementInput { date: string; time: string; source: MeasurementSource; device: string; posture: 'length' | 'height'; trials: Trial[]; notes: string }
+export interface MeasurementInput { date: string; time: string; source: MeasurementSource; device: string; posture: 'length' | 'height'; trials: Trial[]; notes: string; /** 头围 cm，可留空 */ head?: number }
 export function postureFor(birth: string, date: string): 'length' | 'height' { return ageMonths(birth, date) < 24 ? 'length' : 'height' }
 export function makeMeasurement(child: Child, input: MeasurementInput, today = localDate()): Measurement {
   parseDate(input.date)
@@ -104,7 +111,14 @@ export function makeMeasurement(child: Child, input: MeasurementInput, today = l
   const height = count === 3 ? median3(input.trials.map(t => t.height)) : input.trials[0].height
   const weight = count === 3 ? median3(input.trials.map(t => t.weight)) : input.trials[0].weight
   const bmi = weight / (height / 100) ** 2
-  return { date: input.date, time: input.time, source: input.source, posture: input.posture, notes: input.notes, trials: input.trials.map(t => ({ height: t.height, weight: t.weight })), device: input.device.trim(), id: crypto.randomUUID(), childId: child.id, dayKey: `${child.id}:${input.date}`, height, weight, bmi, createdAt: new Date().toISOString() }
+  const head = validateHead(input.head)
+  return { ...(head !== undefined ? { head } : {}), date: input.date, time: input.time, source: input.source, posture: input.posture, notes: input.notes, trials: input.trials.map(t => ({ height: t.height, weight: t.weight })), device: input.device.trim(), id: crypto.randomUUID(), childId: child.id, dayKey: `${child.id}:${input.date}`, height, weight, bmi, createdAt: new Date().toISOString() }
+}
+/** 头围可留空；填写时须为 25–65cm */
+export function validateHead(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 25 || value > 65) throw new Error('头围请填写25–65cm之间的数值，或留空')
+  return Math.round(value * 100) / 100
 }
 export function rangeStart(end: string, months: number): string {
   const d = parseDate(end)
