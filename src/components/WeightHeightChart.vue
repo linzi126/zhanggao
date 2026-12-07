@@ -2,14 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
-import { AriaComponent, GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonths, ageMonthsExact, ageText, METRIC_UNITS, unitFactor, unitOf, type UnitPrefs } from '../domain'
 import { getStandard, percentileZ, type LineMode, type StandardId } from '../standards'
 import { cnWfhCurve, cnWfhRange, jpObesityCurve, jpStandardWeight, obesityLines, wfhScore } from '../standards/wfh'
 import type { ChartSeries } from './GrowthChart.vue'
 import { badge, childColors, crosshairText } from './chartKit'
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, AriaComponent, CanvasRenderer, SVGRenderer])
+echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, TitleComponent, CanvasRenderer, SVGRenderer])
 
 const props = withDefaults(defineProps<{ series: ChartSeries[]; dark: boolean; standard: StandardId; lineMode?: LineMode; today: string; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', lineMode: 'percentile', unitPrefs: () => METRIC_UNITS })
 const emit = defineEmits<{ select: [id: string] }>()
@@ -17,6 +17,13 @@ const root = ref<HTMLDivElement>()
 let chart: echarts.ECharts | undefined
 let observer: ResizeObserver | undefined
 const reference = computed(() => props.series[0]?.child)
+const measuredSeries = computed(() => props.series.map((series, index) => ({ ...series, index }))
+  .filter(series => series.records.length > 0))
+const measuredNames = computed(() => measuredSeries.value.map(series => series.child.name))
+const chartDescription = computed(() => {
+  const label = `身高别体重图，参考${getStandard(props.standard).name}。`
+  return measuredNames.value.length ? `${measuredNames.value.join('、')}的${label}` : `${label}暂无实测数据。`
+})
 const nowMonths = computed(() => reference.value ? ageMonths(reference.value.birthDate, props.today) : 0)
 const note = ref('')
 /** 图例说明：把“3/97%”“肥満度”翻译成大白话 */
@@ -72,38 +79,39 @@ function draw() {
     }
   }
   const palette = props.dark ? childColors.dark : childColors.light
-  const xs: number[] = [], icons: (string | undefined)[] = []
-  props.series.forEach((s, i) => {
-    const stroke = palette[i % palette.length]
-    const icon = badge(s.child, stroke, draw); icons.push(icon)
-    const points = [...s.records].sort((a, b) => a.date.localeCompare(b.date)).map(r => {
-      const sc = wfhScore(props.standard, s.child.sex, ageMonthsExact(s.child.birthDate, r.date), r.height, r.weight)
+  const xs: number[] = [], childLegend: { name: string; icon: string }[] = []
+  measuredSeries.value.forEach(({ child, records, index }) => {
+    const stroke = palette[index % palette.length]
+    const icon = badge(child, stroke, draw)
+    childLegend.push({ name: child.name, icon: icon ? `image://${icon}` : 'circle' })
+    const points = [...records].sort((a, b) => a.date.localeCompare(b.date)).map(r => {
+      const sc = wfhScore(props.standard, child.sex, ageMonthsExact(child.birthDate, r.date), r.height, r.weight)
       const rank = sc.kind === 'lms' ? (props.lineMode === 'percentile' ? `${sc.percentileLabel.replace(/^P/, '')} %` : `Z = ${sc.zLabel}`) : sc.kind === 'obesity' ? `肥満度 ${sc.percent >= 0 ? '+' : ''}${sc.percent.toFixed(1)}% · ${sc.label}` : sc.reason
       xs.push(r.height * kx)
-      return { value: [Number((r.height * kx).toFixed(2)), Number((r.weight * ky).toFixed(2))], recordId: r.id, tip: `${s.child.name}\n${r.date}\n${ageText(s.child.birthDate, r.date)}\n${(r.height * kx).toFixed(1)} ${unitOf('height', props.unitPrefs)} · ${(r.weight * ky).toFixed(1)} ${unitOf('weight', props.unitPrefs)}\n${rank}` }
+      return { value: [Number((r.height * kx).toFixed(2)), Number((r.weight * ky).toFixed(2))], recordId: r.id, tip: `${child.name}\n${r.date}\n${ageText(child.birthDate, r.date)}\n${(r.height * kx).toFixed(1)} ${unitOf('height', props.unitPrefs)} · ${(r.weight * ky).toFixed(1)} ${unitOf('weight', props.unitPrefs)}\n${rank}` }
     })
     const last = points.at(-1)
     const data = points.map(p => p === last && icon ? { ...p, symbol: `image://${icon}`, symbolSize: 30 } : p)
-    series.push({ name: s.child.name, type: 'line', data, color: stroke, symbol: 'circle', symbolSize: 9, lineStyle: { color: stroke, width: 3, shadowBlur: 6, shadowColor: `${stroke}55` }, itemStyle: { color: stroke, borderColor: props.dark ? '#121215' : '#ffffff', borderWidth: 2 }, z: 5 })
+    series.push({ name: child.name, type: 'line', data, color: stroke, symbol: 'circle', symbolSize: 9, lineStyle: { color: stroke, width: 3, shadowBlur: 6, shadowColor: `${stroke}55` }, itemStyle: { color: stroke, borderColor: props.dark ? '#121215' : '#ffffff', borderWidth: 2 }, z: 5 })
   })
   // 横轴：围绕实测身高，缺数据时用表格范围
   const [ta, tb] = props.standard === 'cn' ? cnWfhRange(posture) : nowMonths.value < 72 ? [70, 120] : [101, 180]
   const min = xs.length ? Math.floor(Math.min(...xs) - 10 * kx) : ta * kx
   const max = xs.length ? Math.ceil(Math.max(...xs) + 15 * kx) : tb * kx
   const top = 38 + Math.max(1, legendRows(legend, chart.getWidth())) * 20
+  const titleSuffix = measuredSeries.value.some(series => series.child.id === reference.value?.id) ? ` · ${reference.value.name}` : ''
   chart.setOption({
     animation: false, backgroundColor: 'transparent',
-    aria: { enabled: true, description: `${props.series.map(s => s.child.name).join('、')}的身高别体重，参考${getStandard(props.standard).name}。` },
-    title: { text: `${getStandard(props.standard).name}${props.standard === 'cn' ? '身高别体重' : '肥満度'}曲线 · ${reference.value.name}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 } },
+    title: { text: `${getStandard(props.standard).name}${props.standard === 'cn' ? '身高别体重' : '肥満度'}曲线${titleSuffix}`, left: 'center', top: 0, textStyle: { color: ink, fontSize: 15, fontWeight: 600 } },
     legend: [
       { top: 26, left: 'center', data: legend, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 10, textStyle: { color: ink, fontSize: 12 } },
-      { orient: 'vertical', top: top + 8, left: 66, data: props.series.map((s, i) => ({ name: s.child.name, icon: icons[i] ? `image://${icons[i]}` : 'circle' })), itemWidth: 18, itemHeight: 18, itemGap: 8, textStyle: { color: ink, fontSize: 13, fontWeight: 600 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', borderRadius: 10, padding: [6, 8] },
+      { orient: 'vertical', top: top + 8, left: 66, show: childLegend.length > 0, data: childLegend, itemWidth: 18, itemHeight: 18, itemGap: 8, textStyle: { color: ink, fontSize: 13, fontWeight: 600 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', borderRadius: 10, padding: [6, 8] },
     ],
     grid: { left: 58, right: 18, top, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5 },
     tooltip: {
       trigger: 'axis', confine: true, renderMode: 'richText', backgroundColor: props.dark ? '#2b2b31f2' : '#fffdf8f2', borderColor: props.dark ? '#44444c' : '#e8dcc4', borderWidth: 1, padding: [10, 14], textStyle: { color: props.dark ? '#e6e6ee' : '#3a3a40', fontSize: 13, lineHeight: 20 },
       axisPointer: { type: 'cross', snap: false, lineStyle: { color: muted, type: 'dashed' }, crossStyle: { color: muted, type: 'dashed' }, label: { backgroundColor: props.dark ? '#5b5bff' : '#3b3f58', color: '#fff', padding: [4, 6], borderRadius: 4, formatter: (p: { value: unknown }) => Number(p.value).toFixed(1) } },
-      formatter: (p: unknown) => crosshairText(p, x => `身高 ${x.toFixed(1)} ${unitOf('height', props.unitPrefs)}`, unitOf('weight', props.unitPrefs), props.series.map(s => s.child.name), Math.max(0.6, (max - min) * 0.02)),
+      formatter: (p: unknown) => crosshairText(p, x => `身高 ${x.toFixed(1)} ${unitOf('height', props.unitPrefs)}`, unitOf('weight', props.unitPrefs), measuredNames.value, Math.max(0.6, (max - min) * 0.02)),
     },
     xAxis: { type: 'value', min, max, name: `身高（${unitOf('height', props.unitPrefs)}）`, nameLocation: 'middle', nameGap: 26, nameTextStyle: { color: ink, fontSize: 13 }, axisLabel: { color: muted }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
     yAxis: { type: 'value', scale: true, name: `体重（${unitOf('weight', props.unitPrefs)}）`, nameLocation: 'middle', nameGap: 38, nameTextStyle: { color: ink, fontSize: 13, fontWeight: 600 }, axisLabel: { color: muted }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: props.dark ? '#3a3a42' : '#e4e3ea' } } },
@@ -127,7 +135,7 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 <template>
   <div :class="['growth-chart-wrap', { dark }]">
-    <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="`${series.map(s => s.child.name).join('、')}的身高别体重图`"></div>
+    <div ref="root" class="growth-chart" :style="height ? { height: `${height}px` } : undefined" role="img" :aria-label="chartDescription"></div>
     <p class="chart-footnote legend-help"><b>怎么看参考线：</b>{{ legendHelp }}<span class="no-print"> 点按或在曲线上滑动，会出现十字准线，显示该身高的参考体重和附近的记录。</span></p>
     <p class="chart-footnote">{{ note }}</p>
   </div>
