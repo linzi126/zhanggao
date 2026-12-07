@@ -65,6 +65,23 @@ export async function saveMeasurements(batch: Measurement[], database = db) {
   })
 }
 export async function saveMeasurement(record: Measurement, database = db) { await saveMeasurements([record], database) }
+/** CSV 导入：新档案和测量在同一事务中写入；同样遵守“已有测量须先验证备份”的门槛 */
+export async function importRecords(children: Child[], measurements: Measurement[], database = db) {
+  if (!children.length && !measurements.length) throw new Error('没有新的记录需要导入')
+  await database.transaction('rw', database.children, database.measurements, database.settings, async () => {
+    const s = await state(database)
+    if (s.measurements.length && s.verified !== s.revision) throw new Error('请先导出并验证最新加密备份，再导入')
+    if (s.children.length + children.length > MAX_CHILDREN) throw new Error(`最多建立${MAX_CHILDREN}个孩子的档案`)
+    for (const c of children) { validateChild(c, undefined, false); await database.children.add(c) }
+    for (const m of measurements) {
+      const child = children.find(c => c.id === m.childId) ?? await database.children.get(m.childId)
+      if (!child) throw new Error('孩子档案不存在')
+      const checked = makeMeasurement(child, m)
+      if (checked.dayKey !== m.dayKey || await database.measurements.where('dayKey').equals(m.dayKey).count()) throw new Error(`${child.name}在${m.date}已有记录`)
+    }
+    await database.measurements.bulkAdd(measurements); await bump(database)
+  })
+}
 export async function verifyBackup(data: BackupData, database = db) {
   await database.transaction('rw', database.children, database.measurements, database.settings, async () => {
     if (!sameData(data, await exportData(database))) throw new Error('此备份不包含本机全部最新记录，请重新导出并验证')

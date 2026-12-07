@@ -40,6 +40,8 @@ export const wst423: Segment = {
   source: reference.source,
   note: '原文只公布百分位表（附录A）和标准差表（附录B）。本应用对每个年龄行用两表共14个节点拟合LMS，按实际月龄在相邻年龄行之间插值；24月龄处卧位/立位切换不跨越插值，81–84月龄沿用81月行。',
   breaks: [24],
+  // 24月行起为立位身高；体重与体位无关，不断开
+  breakMetrics: ['height', 'bmi'],
   tables: Object.fromEntries(keys.map(key => {
     const [sex, metric] = key.split(':') as [Sex, Metric]
     const i = tableIndex(sex, metric)

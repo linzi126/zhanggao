@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { displayValue, toMetric } from '../src/domain'
 import { adultHeight, targetHeight } from '../src/standards'
 import { validateParentHeight } from '../src/domain'
 import reference from '../src/data/wst423-2022.json'
@@ -155,5 +156,14 @@ describe('成年身高与遗传靶身高', () => {
     const est = adultHeight('jp', 'boy', pts)
     expect(est.ok).toBe(true); if (est.ok) { expect(est.z).toBeCloseTo(0.5, 2); expect(est.atMonths).toBe(210) }
     const cn = adultHeight('cn', 'boy', pts); expect(cn.ok).toBe(false); if (!cn.ok) expect(cn.reason).toContain('核实中')
+  })
+})
+
+describe('显示单位', () => {
+  it('英制显示与录入换算；BMI 不变', () => {
+    const imp = { height: 'in', weight: 'lb' } as const
+    expect(displayValue('height', 100, imp)).toBe('39.4 in'); expect(displayValue('weight', 15, imp)).toBe('33.1 lb'); expect(displayValue('bmi', 15.4321, imp)).toBe('15.43')
+    expect(toMetric('height', 39.37, imp)).toBe(100); expect(toMetric('weight', 33.07, imp)).toBe(15)
+    expect(displayValue('height', 100, { height: 'cm', weight: 'lb' })).toBe('100.0 cm')
   })
 })

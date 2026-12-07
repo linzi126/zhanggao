@@ -2,6 +2,28 @@ import type { Child, Measurement, MeasurementSource, Metric, Trial } from './typ
 export const metrics: Metric[] = ['height', 'weight', 'bmi']
 export const metricLabels = { height: '身长 / 身高', weight: '体重', bmi: 'BMI' }
 export const units = { height: 'cm', weight: 'kg', bmi: 'kg/m²' }
+/** 显示单位（可混用）：数据库始终保存厘米/千克，只在显示与录入时换算 */
+export interface UnitPrefs { height: 'cm' | 'in'; weight: 'kg' | 'lb' }
+export const METRIC_UNITS: UnitPrefs = { height: 'cm', weight: 'kg' }
+const CM_PER_IN = 2.54, KG_PER_LB = 0.45359237
+/** 公制值 → 显示单位的系数 */
+export function unitFactor(metric: 'height' | 'weight' | 'bmi', prefs: UnitPrefs): number {
+  return metric === 'height' && prefs.height === 'in' ? 1 / CM_PER_IN : metric === 'weight' && prefs.weight === 'lb' ? 1 / KG_PER_LB : 1
+}
+export function unitOf(metric: 'height' | 'weight' | 'bmi', prefs: UnitPrefs): string {
+  return metric === 'bmi' ? 'kg/m²' : metric === 'height' ? prefs.height : prefs.weight
+}
+/** 显示用数值（不含单位）：身高/体重1位小数，BMI 2位 */
+export function displayNumber(metric: 'height' | 'weight' | 'bmi', value: number, prefs: UnitPrefs): string {
+  return (value * unitFactor(metric, prefs)).toFixed(metric === 'bmi' ? 2 : 1)
+}
+export function displayValue(metric: 'height' | 'weight' | 'bmi', value: number, prefs: UnitPrefs): string {
+  return metric === 'bmi' ? displayNumber(metric, value, prefs) : `${displayNumber(metric, value, prefs)} ${unitOf(metric, prefs)}`
+}
+/** 录入值（显示单位）→ 公制，保留到 0.01 以免英制换算引入长尾小数 */
+export function toMetric(metric: 'height' | 'weight', value: number, prefs: UnitPrefs): number {
+  return Math.round(value / unitFactor(metric, prefs) * 100) / 100
+}
 export const MAX_CHILDREN = 12
 export const MAX_AVATAR_CHARS = 70_000
 /** 建档上限：未满18周岁 */

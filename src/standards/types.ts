@@ -22,6 +22,8 @@ export interface Segment {
   note: string
   /** 不允许跨越插值的月龄（例如体位切换） */
   breaks?: number[]
+  /** 断点只适用于这些指标（缺省为全部） */
+  breakMetrics?: Metric[]
   tables: Partial<Record<TableKey, { ref: string; rows: LmsRow[] }>>
   /** 原文以连续函数公布 LMS（如日本学会的分段多项式）时使用；优先于 tables.rows */
   lms?: (sex: Sex, metric: Metric, ageMonths: number) => Lms | null

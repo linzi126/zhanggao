@@ -51,7 +51,7 @@ export function lmsAt(segment: Segment, sex: Sex, metric: Metric, ageMonths: num
   while (rows[i + 1].month <= ageMonths) i++
   const lo = rows[i], hi = rows[i + 1]
   if (ageMonths === lo.month) return lo
-  if (segment.breaks?.some(b => lo.month < b && b <= hi.month && ageMonths < b)) return lo
+  if ((!segment.breakMetrics || segment.breakMetrics.includes(metric)) && segment.breaks?.some(b => lo.month < b && b <= hi.month && ageMonths < b)) return lo
   const t = (ageMonths - lo.month) / (hi.month - lo.month)
   return { L: lo.L + t * (hi.L - lo.L), M: lo.M + t * (hi.M - lo.M), S: lo.S + t * (hi.S - lo.S) }
 }
@@ -107,7 +107,7 @@ export const referenceLines: Record<LineMode, { label: string; z: number; weight
 /** 参考曲线采样：不可评分的年龄返回 null，使曲线在标准断档处断开 */
 export function curve(id: StandardId, sex: Sex, metric: Metric, z: number, fromMonth: number, toMonth: number, step = 0.25): [number, number | null][] {
   const points: [number, number | null][] = []
-  const boundaries = getStandard(id).segments.flatMap(s => [s.fromMonth, s.toMonth]).concat(getStandard(id).segments.flatMap(s => s.breaks ?? []))
+  const boundaries = getStandard(id).segments.flatMap(s => [s.fromMonth, s.toMonth]).concat(getStandard(id).segments.flatMap(s => !s.breakMetrics || s.breakMetrics.includes(metric) ? s.breaks ?? [] : []))
   const ages = new Set<number>()
   for (let a = Math.max(0, fromMonth); a <= toMonth + 1e-9; a += step) ages.add(Math.round(a * 1000) / 1000)
   for (const b of boundaries) if (b > fromMonth && b < toMonth) { ages.add(b); ages.add(b - 1e-3) }

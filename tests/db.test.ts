@@ -52,3 +52,27 @@ describe('IndexedDB 原子持久化与备份门槛', () => {
     expect(m!.dayKey).toBe('a:2026-06-15'); expect(m!.source).toBe('home'); expect(m).not.toHaveProperty('scores'); expect(m).not.toHaveProperty('monthKey')
   })
 })
+
+describe('CSV 导入导出', () => {
+  it('导出再导入到空库：档案与测量一致；重复导入跳过', async () => {
+    const { toCsv, importCsv } = await import('../src/csv')
+    const { importRecords } = await import('../src/db')
+    const a = database(); await addChild({ ...child, fatherHeight: 172 }, a); await addChild(twin, a)
+    await saveMeasurements([record(child), record(twin, '2026-06-15', 96.4)], a)
+    const s = await state(a), csv = toCsv(s.children, s.measurements)
+    expect(csv.startsWith('﻿child,sex,birth_date')).toBe(true)
+    const b = database(); const parsed = importCsv(csv, [], new Set())
+    expect(parsed.children.map(c => c.name).sort()).toEqual(['test-a', 'test-b']); expect(parsed.measurements).toHaveLength(2)
+    await importRecords(parsed.children, parsed.measurements, b)
+    const sb = await state(b); expect(sb.measurements.map(m => m.height).sort()).toEqual(s.measurements.map(m => m.height).sort())
+    expect(sb.measurements.every(m => m.source === 'home' && m.trials.length === 3)).toBe(true)
+    const again = importCsv(csv, sb.children, new Set(sb.measurements.map(m => m.dayKey))); expect(again.skipped).toBe(2); expect(again.measurements).toHaveLength(0)
+  })
+  it('英制与体检单次；错误行整体拒绝并给出行号', async () => {
+    const { importCsv } = await import('../src/csv')
+    const text = 'child,sex,birth_date,date,height_in,weight_lb,notes\n"Kid, A",girl,2023-06-15,2026-06-15,39.37,33.07,"he said ""hi"""\n'
+    const r = importCsv(text, [], new Set())
+    expect(r.measurements[0].source).toBe('clinic'); expect(r.measurements[0].height).toBeCloseTo(100, 1); expect(r.measurements[0].weight).toBeCloseTo(15, 1); expect(r.measurements[0].notes).toBe('he said "hi"'); expect(r.children[0].name).toBe('Kid, A')
+    expect(() => importCsv(text + 'Kid B,,2023-01-01,2026-06-15,39,33,\n', [], new Set())).toThrow('第3行')
+  })
+})
