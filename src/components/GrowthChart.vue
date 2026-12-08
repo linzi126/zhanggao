@@ -7,7 +7,7 @@ import { CanvasRenderer, SVGRenderer } from 'echarts/renderers'
 import { ageMonthsExact, ageText, METRIC_UNITS, metricLabels, unitFactor, unitOf, valueOf, type UnitPrefs } from '../domain'
 import { curve, getStandard, projection, score, type LineMode, type StandardId } from '../standards'
 import type { Child, Measurement, Metric } from '../types'
-import { ageLabel, badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag, zoneSeries } from './chartKit'
+import { ageLabel, badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag, isCompact, tagSpace, zoneSeries } from './chartKit'
 echarts.use([LineChart, CustomChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, MarkLineComponent, CanvasRenderer, SVGRenderer])
 
 export interface ChartSeries { child: Child; records: Measurement[] }
@@ -117,6 +117,7 @@ function legendRows(labels: string[], width: number): number {
 }
 function draw() {
   if (!chart || !reference.value) return
+  const compact = isCompact(chart.getWidth())
   const sex = reference.value.sex
   const { min, max } = xRange()
   const years = max - min > 24
@@ -132,7 +133,7 @@ function draw() {
     const data = curve(id, sex, props.metric, z, min, max).map(([age, v]) => [age / scale, v === null ? null : Number((v * k).toFixed(2))])
     if (data.every(d => d[1] === null)) return undefined
     while (data.length && data[data.length - 1][1] === null) data.pop() // 末端标签要贴在最后一个有数值的点上
-    series.push({ name, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true, data, color, endLabel: dashed ? undefined : endTag(name, z, color, props.dark), lineStyle: { width, type: dashed ? [7, 4] : 'solid' }, emphasis: { disabled: true }, z: 1 })
+    series.push({ name, type: 'line', showSymbol: false, silent: true, connectNulls: false, smooth: true, data, color, endLabel: dashed ? undefined : endTag(name, z, color, props.dark, compact), lineStyle: { width, type: dashed ? [7, 4] : 'solid' }, emphasis: { disabled: true }, z: 1 })
     if (!legendLines.includes(name)) legendLines.push(name)
     return data
   }
@@ -207,7 +208,7 @@ ${(t.mid * k).toFixed(1)} ${unit}（${(t.low * k).toFixed(1)}–${(t.high * k).t
       { top: subtext ? 46 : 26, left: 'center', data: legendLines, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 12, textStyle: { color: ink, fontSize: 12 } },
       { orient: 'vertical', top: top + 8, left: 66, show: childLegend.length > 0, data: childLegend, itemWidth: 18, itemHeight: 18, itemGap: 8, textStyle: { color: ink, fontSize: 13, fontWeight: 600 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', borderRadius: 10, padding: [6, 8] },
     ],
-    grid: { left: 58, right: 18, top, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5, backgroundColor: 'transparent' },
+    grid: { left: 58, right: tagSpace(compact), top: top + 6, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5, backgroundColor: 'transparent' },
     // 类似行情软件的十字准线：点按或悬停，横纵轴显示坐标，提示框显示该年龄的参考值和附近记录
     tooltip: {
       trigger: 'axis', confine: true, renderMode: 'richText', backgroundColor: props.dark ? '#2b2b31f2' : '#fffdf8f2', borderColor: props.dark ? '#44444c' : '#e8dcc4', borderWidth: 1, padding: [10, 14], textStyle: { color: props.dark ? '#e6e6ee' : '#3a3a40', fontSize: 13, lineHeight: 20 },

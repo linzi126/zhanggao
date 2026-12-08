@@ -8,7 +8,7 @@ import { ageMonths, ageMonthsExact, ageText, METRIC_UNITS, unitFactor, unitOf, t
 import { getStandard, percentileZ, type LineMode, type StandardId } from '../standards'
 import { cnWfhCurve, cnWfhRange, jpObesityCurve, jpStandardWeight, obesityLines, wfhScore } from '../standards/wfh'
 import type { ChartSeries } from './GrowthChart.vue'
-import { badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag, zoneSeries } from './chartKit'
+import { badge, badgeMark, badgeOffsets, childColors, crosshairText, endTag, isCompact, tagSpace, zoneSeries } from './chartKit'
 echarts.use([LineChart, CustomChart, MarkPointComponent, GridComponent, LegendComponent, TooltipComponent, TitleComponent, CanvasRenderer, SVGRenderer])
 
 const props = withDefaults(defineProps<{ series: ChartSeries[]; dark: boolean; standard: StandardId; lineMode?: LineMode; today: string; unitPrefs?: UnitPrefs; renderer?: 'canvas' | 'svg'; height?: number }>(), { renderer: 'canvas', lineMode: 'percentile', unitPrefs: () => METRIC_UNITS })
@@ -82,6 +82,7 @@ function legendRows(labels: string[], width: number): number {
 }
 function draw() {
   if (!chart || !reference.value) return
+  const compact = isCompact(chart.getWidth())
   const sex = reference.value.sex, kx = unitFactor('height', props.unitPrefs), ky = unitFactor('weight', props.unitPrefs)
   const ink = props.dark ? '#e6e6ee' : '#1b1b1f', muted = props.dark ? '#b9b9c6' : '#45464f'
   const series: LineSeriesOption[] = [], legend: string[] = []
@@ -91,7 +92,7 @@ function draw() {
     if (nowMonths.value < 84) for (const band of cnBands[props.lineMode]) {
       const depth = band.label.includes('正常上下限') ? 0.1 : band.label.includes('中等范围') || band.label === '±1个标准差' ? 0.14 : 0
       if (depth && band.z.length === 2) { const zone = zoneSeries(cnWfhCurve(sex, posture, band.z[0]).map(([x, y]) => [x * kx, y * ky]), cnWfhCurve(sex, posture, band.z[1]).map(([x, y]) => [x * kx, y * ky]), props.dark ? '#7bd389' : '#66bd63', depth); if (zone) series.unshift(zone as never) }
-      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, endLabel: endTag(band.label, z, props.dark ? band.dark : band.light, props.dark), lineStyle: { width: band.label.includes('平均水平') ? 2 : 1.6 }, emphasis: { disabled: true } })
+      for (const z of band.z) series.push({ name: band.label, type: 'line', showSymbol: false, silent: true, smooth: true, data: cnWfhCurve(sex, posture, z).map(([x, y]) => [x * kx, Number((y * ky).toFixed(2))]), color: props.dark ? band.dark : band.light, endLabel: endTag(band.label, z, props.dark ? band.dark : band.light, props.dark, compact), lineStyle: { width: band.label.includes('平均水平') ? 2 : 1.6 }, emphasis: { disabled: true } })
       legend.push(band.label)
     }
   } else {
@@ -141,7 +142,7 @@ function draw() {
       { top: 26, left: 'center', data: legend, icon: 'rect', itemWidth: 14, itemHeight: 3, itemGap: 10, textStyle: { color: ink, fontSize: 12 } },
       { orient: 'vertical', top: top + 8, left: 66, show: childLegend.length > 0, data: childLegend, itemWidth: 18, itemHeight: 18, itemGap: 8, textStyle: { color: ink, fontSize: 13, fontWeight: 600 }, backgroundColor: props.dark ? '#141416cc' : '#ffffffcc', borderRadius: 10, padding: [6, 8] },
     ],
-    grid: { left: 58, right: 18, top, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5 },
+    grid: { left: 58, right: tagSpace(compact), top: top + 6, bottom: 48, show: true, borderColor: ink, borderWidth: 1.5 },
     tooltip: {
       trigger: 'axis', confine: true, renderMode: 'richText', backgroundColor: props.dark ? '#2b2b31f2' : '#fffdf8f2', borderColor: props.dark ? '#44444c' : '#e8dcc4', borderWidth: 1, padding: [10, 14], textStyle: { color: props.dark ? '#e6e6ee' : '#3a3a40', fontSize: 13, lineHeight: 20 },
       axisPointer: { type: 'cross', snap: false, lineStyle: { color: muted, type: 'dashed' }, crossStyle: { color: muted, type: 'dashed' }, label: { backgroundColor: props.dark ? '#5b5bff' : '#3b3f58', color: '#fff', padding: [4, 6], borderRadius: 4, formatter: (p: { value: unknown }) => Number(p.value).toFixed(1) } },
