@@ -25,12 +25,17 @@ export async function makeAvatar(file: File, size = 128): Promise<string> {
 
 /** 先用 createImageBitmap 解码（自动按 EXIF 方向摆正）；手机上超大照片或个别格式失败时，改用 <img> 解码再试一次 */
 async function decode(file: File): Promise<ImageBitmap | HTMLImageElement> {
-  try { return await createImageBitmap(file, { imageOrientation: 'from-image' }) } catch { /* 改用 <img> */ }
+  try { return await withTimeout(createImageBitmap(file, { imageOrientation: 'from-image' })) } catch { /* 改用 <img> */ }
   const url = URL.createObjectURL(file)
   try {
     const img = new Image(); img.decoding = 'async'; img.src = url
-    await img.decode()
+    await withTimeout(img.decode())
     if (!img.naturalWidth) throw new Error()
     return img
   } catch { throw new Error('无法读取这张图片（可能是 HEIC 等格式），请在相册里换一张或先截图再选') } finally { setTimeout(() => URL.revokeObjectURL(url), 0) }
+}
+
+/** 个别手机解码大照片会一直卡住：20秒没结果就当失败，提示换一张 */
+function withTimeout<T>(p: Promise<T>, ms = 20_000): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
 }
