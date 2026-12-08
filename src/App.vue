@@ -205,6 +205,8 @@ const finalHeight = computed(() => {
   return { byStandard, target, parents }
 })
 function ageLabel(child: Child) { try { return ageText(child.birthDate, today.value) } catch { return '日期待核对' } }
+/** 首页大卡片：身高/体重在同龄孩子中的位置 */
+function heroRank(m: Metric) { if (!latest.value) return ''; const sc = scoreWith(latest.value, m, standardId.value); return sc.z === null ? '' : `百分位 ${sc.percentileLabel}` }
 function latestFor(child: Child) { return recordsOf(child).at(-1) }
 function isUnderThree(child: Child) { try { return ageMonthsExact(child.birthDate, entry.date) < 37 } catch { return false } }
 function postureLabel(child: Child) { try { return postureFor(child.birthDate, entry.date) === 'length' ? '卧位身长' : '站立身高' } catch { return '—' } }
@@ -442,10 +444,28 @@ let unsubscribe: (() => void) | undefined
  * 新版本：没有正在填写的内容时自动更新（页面会刷新一下），有草稿或弹窗打开时才显示“更新应用”按钮。
  * 手机上应用常驻后台不会重新加载，所以回到前台时和每30分钟检查一次新版本。
  */
+let swRegistration: ServiceWorkerRegistration | undefined
+const checkingUpdate = ref(false)
+/** 手动升级：向服务器检查新版本，有就立即安装并刷新；没有就提示已是最新 */
+async function manualUpdate() {
+  if (checkingUpdate.value) return
+  if (!navigator.onLine) { error.value = '现在没有网络，联网后再点升级。'; return }
+  checkingUpdate.value = true
+  try {
+    const r = swRegistration
+    if (!r) { location.reload(); return }
+    await r.update()
+    const installing = r.installing
+    if (installing) await new Promise<void>(done => { const t = setTimeout(done, 20000); installing.addEventListener('statechange', () => { if (installing.state === 'installed' || installing.state === 'redundant') { clearTimeout(t); done() } }) })
+    if (r.waiting || updateAvailable.value) { message.value = '正在升级到新版本…'; await updateSW(true); return }
+    message.value = `已经是最新版本（${appVersion}）。`
+  } catch { error.value = '检查更新失败，请稍后再试。' } finally { checkingUpdate.value = false }
+}
 function idleForUpdate() { return !hasDraftReadings.value && !document.querySelector('dialog[open]') && !busy.value }
 const updateSW = registerSW({ onOfflineReady() { offlineReady.value = true }, onNeedRefresh() { if (idleForUpdate()) void updateSW(true); else updateAvailable.value = true },
   onRegisteredSW(_url, registration) {
     if (!registration) return
+    swRegistration = registration
     const check = () => { if (navigator.onLine) void registration.update().catch(() => undefined) }
     setInterval(check, 30 * 60 * 1000)
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check() })
@@ -480,7 +500,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <div class="main-shell">
-      <header class="topbar no-print"><div class="breadcrumb">林的乖宝长高高！🚀<template v-if="tab !== 'home'"> <span>/</span> {{ pageTitle }}</template></div><div class="top-actions"><span class="standard-chip" :title="standard.summary">{{ standard.name }}</span><span v-if="!online" class="connection"><i class="status-dot muted"></i>当前离线</span><button v-if="syncOn" :class="['sync-chip', { failed: syncError }]" :title="syncError || '点此立即同步'" @click="doSync" :aria-label="syncLabel">☁<span class="sync-text"> {{ syncLabel }}</span></button><button class="icon-button" aria-label="切换深色模式" @click="theme = dark ? 'light' : 'dark'">{{ dark ? '☀' : '☾' }}</button><span class="family-avatar" aria-label="家庭本地模式">家</span></div></header>
+      <header class="topbar no-print"><div class="breadcrumb">林的乖宝长高高！🚀<template v-if="tab !== 'home'"> <span>/</span> {{ pageTitle }}</template></div><div class="top-actions"><span class="standard-chip" :title="standard.summary">{{ standard.name }}</span><span v-if="!online" class="connection"><i class="status-dot muted"></i>当前离线</span><button v-if="syncOn" :class="['sync-chip', { failed: syncError }]" :title="syncError || '点此立即同步'" @click="doSync" :aria-label="syncLabel">☁<span class="sync-text"> {{ syncLabel }}</span></button><button :class="['update-chip', { ready: updateAvailable }]" :disabled="checkingUpdate" :title="`当前版本 ${appVersion}`" @click="manualUpdate">{{ checkingUpdate ? '⟳' : updateAvailable ? '⬆' : '⟳' }}<span class="update-text"> {{ checkingUpdate ? '检查中…' : updateAvailable ? '有新版本，点此升级' : '检查更新' }}</span><span class="update-short"> {{ checkingUpdate ? '检查中' : '升级' }}</span></button><button class="icon-button" aria-label="切换深色模式" @click="theme = dark ? 'light' : 'dark'">{{ dark ? '☀' : '☾' }}</button><span class="family-avatar" aria-label="家庭本地模式">家</span></div></header>
       <main>
         <div v-if="demo" class="banner demo-banner no-print"><span>正在查看虚构示例 · 不会写入你的档案</span><button @click="exitDemo">退出示例 →</button></div>
         <div v-if="databaseError" class="banner error-banner" role="alert">{{ databaseError }}</div>
@@ -498,15 +518,30 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="tab === 'home'">
-          <div class="page-heading home-heading"><div><p class="eyebrow">HAPPY GROWTH CLUB · 成长补给站</p><h1>每一小步，都值得记录<span>。</span></h1><p class="muted-text">{{ prettyDate }} · 今天也在好好长大</p></div><button class="button primary-button" @click="navigate('entry')">＋ 记录本月测量</button></div>
-          <section class="family-grid">
-            <div v-for="(child, i) in children" :key="child.id" :class="['child-card', { selected: selected?.id === child.id }]" role="button" tabindex="0" @click="selectedId = child.id" @keydown.enter="selectedId = child.id">
-              <img v-if="child.avatar" :src="child.avatar" alt="" class="child-avatar avatar-img" @click.stop="openChildDialog(child)"><span v-else :class="['child-avatar', { peach: i % 2 === 1 }]" @click.stop="openChildDialog(child)">{{ child.name.slice(0, 1) }}</span>
-              <div><div class="child-title">{{ child.name }}<span>{{ child.sex === 'boy' ? '男孩' : '女孩' }}</span></div><p>{{ ageLabel(child) }} <span class="separator">·</span> {{ child.birthDate }}</p><span class="child-update">{{ latestFor(child) ? `最近测量 ${latestFor(child)!.date}` : '还没有测量记录' }}</span></div>
-              <button class="text-button edit-child no-print" :aria-label="`编辑${child.name}的档案`" @click.stop="openChildDialog(child)">编辑</button>
+          <section v-if="selected" class="kid-hero">
+            <button class="kid-hero-photo" :aria-label="`给${selected.name}换照片`" @click="openChildDialog(selected)">
+              <img v-if="selected.avatar" :src="selected.avatar" alt="" class="kid-hero-img"><span v-else class="kid-hero-initial">{{ selected.name.slice(0, 1) }}</span>
+              <span class="kid-hero-photo-hint no-print">{{ selected.avatar ? '换照片' : '＋ 添加照片' }}</span>
+            </button>
+            <div class="kid-hero-info">
+              <p class="eyebrow">{{ prettyDate }} · 今天也在好好长大</p>
+              <h1 class="kid-hero-name">{{ selected.name }}<span class="kid-hero-sex">{{ selected.sex === 'boy' ? '男孩' : '女孩' }}</span></h1>
+              <p class="kid-hero-age">{{ ageLabel(selected) }} · {{ selected.birthDate }} 出生</p>
+              <div v-if="latest" class="kid-hero-stats">
+                <div v-for="m in (['height', 'weight'] as const)" :key="m" class="kid-hero-stat"><small>{{ metricLabels[m] }}</small><strong>{{ fn(m, latest[m]) }}<em>{{ uo(m) }}</em></strong><span>{{ heroRank(m) }}</span></div>
+                <div class="kid-hero-stat"><small>最近测量</small><strong class="kid-hero-date">{{ latest.date.slice(5).replace('-', '月') }}日</strong><span>{{ latest.date.slice(0, 4) }}年</span></div>
+              </div>
+              <p v-else class="kid-hero-empty">还没有测量记录，量一次身高体重就能看到成长曲线。</p>
+              <div class="kid-hero-actions no-print"><button class="button primary-button" @click="navigate('entry')">＋ 记录本月测量</button><button class="button secondary-button" :aria-label="`编辑${selected.name}的档案`" @click="openChildDialog(selected)">编辑档案</button></div>
             </div>
-            <button class="add-child" @click="openChildDialog()"><span>＋</span><strong>添加孩子</strong><small>每个孩子都有自己的成长曲线</small></button>
           </section>
+          <nav class="kid-switcher no-print" aria-label="选择孩子">
+            <button v-for="(child, i) in children" :key="child.id" :class="['kid-chip', { active: selected?.id === child.id }]" :aria-pressed="selected?.id === child.id" @click="selectedId = child.id">
+              <img v-if="child.avatar" :src="child.avatar" alt="" class="kid-chip-img"><span v-else :class="['kid-chip-img', 'kid-chip-initial', { peach: i % 2 === 1 }]">{{ child.name.slice(0, 1) }}</span>
+              <span class="kid-chip-text"><strong>{{ child.name }}</strong><small>{{ ageLabel(child) }}</small></span>
+            </button>
+            <button class="kid-chip kid-chip-add" @click="openChildDialog()"><span class="kid-chip-img kid-chip-initial">＋</span><span class="kid-chip-text"><strong>添加孩子</strong><small>最多12个</small></span></button>
+          </nav>
           <div v-if="needsBackup && !demo" class="backup-strip"><span>◈</span><p><strong>给成长记录，多一份安心</strong><small>有新数据尚未验证备份。下次录入前，请保存并核对加密文件。</small></p><button @click="navigate('settings')">去备份 →</button></div>
 
           <section v-if="familyCompare.length >= 2" class="panel twin-card">
