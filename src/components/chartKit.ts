@@ -102,12 +102,17 @@ export function badgeMark(icon: string | undefined, name: string, color: string,
   }
 }
 
-/** 参考线末端的小标签：一对线分别标“正常上限 / 正常下限”，中位线标“平均”，一眼看出两条线是一对上下限 */
-export function endTag(name: string, z: number, color: string, dark: boolean) {
-  const pct = name.startsWith('P')
-  const text = name.includes('正常上下限') ? (z > 0 ? `${pct ? 'P97 ' : ''}正常上限` : `${pct ? 'P3 ' : ''}正常下限`) : name.includes('平均水平') ? `${pct ? 'P50 ' : ''}平均` : ''
+/**
+ * 参考线末端的小标签：一对线分别标“上限 / 下限”，中位线标“平均”，一眼看出两条线是一对上下限。
+ * 标签放在绘图区右侧外面（图表需留出 tagSpace 的右边距），不压线、不压图例；窄屏（手机）用短文字。
+ */
+export const tagSpace = (compact: boolean) => compact ? 40 : 86
+export const isCompact = (width: number) => width < 560
+export function endTag(name: string, z: number, color: string, dark: boolean, compact = false) {
+  const pct = name.startsWith('P') && !compact
+  const text = name.includes('正常上下限') ? (z > 0 ? `${pct ? 'P97 ' : ''}${compact ? '' : '正常'}上限` : `${pct ? 'P3 ' : ''}${compact ? '' : '正常'}下限`) : name.includes('平均水平') ? `${pct ? 'P50 ' : ''}平均` : ''
   if (!text) return undefined
-  return { show: true, formatter: text, color, fontSize: 11, fontWeight: 600, align: 'right' as const, verticalAlign: (z < 0 ? 'top' : 'bottom') as 'top' | 'bottom', offset: [-6, z < 0 ? 4 : -4], backgroundColor: dark ? '#121215cc' : '#fbf9fecc', padding: [1, 3], borderRadius: 3 }
+  return { show: true, formatter: text, color, fontSize: compact ? 10 : 11, fontWeight: 600, align: 'left' as const, verticalAlign: 'middle' as const, distance: 4, backgroundColor: dark ? '#121215cc' : '#fbf9fecc', padding: [1, 2], borderRadius: 3 }
 }
 
 /**
