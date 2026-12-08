@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { liveQuery } from 'dexie'
 import { registerSW } from 'virtual:pwa-register'
 import { addChild, db, exportData, importRecords, removeMeasurement, replaceMeasurement, restoreBackup, saveMeasurements, state, updateChild, verifyBackup } from './db'
 import { decryptBackup, download, encryptBackup } from './backup'
 import { ageMonthsExact, ageText, allMetrics, unitFactor, displayNumber, displayValue, localDate, makeMeasurement, median3, METRIC_UNITS, metricLabels, metrics, postureFor, rangeStart, toMetric, unitOf, valueOf, velocity, type UnitPrefs } from './domain'
 import { importCsv, toCsv } from './csv'
-import { makeAvatar } from './avatar'
+import { loadPhoto, type Decoded } from './avatar'
+import AvatarCropper from './components/AvatarCropper.vue'
 import { reminderICS } from './reminder'
 import { copyText } from './clipboard'
 import { DEFAULT_PATH, lastSynced, loadConfig, makeJoinLink, parseJoinHash, rememberDeleted, saveConfig, syncNow, validateConfig } from './sync'
@@ -242,7 +243,7 @@ function openChildDialog(child?: Child) {
   if (demo.value) return
   const parents = child ?? children.value.find(c => c.fatherHeight || c.motherHeight)
   Object.assign(childForm, child ? { id: child.id, name: child.name, sex: child.sex, birthDate: child.birthDate, avatar: child.avatar ?? '' } : { id: '', name: '', sex: 'boy', birthDate: '', avatar: '' }, { fatherHeight: parents?.fatherHeight ?? '', motherHeight: parents?.motherHeight ?? '', shareParents: true })
-  error.value = ''; avatarError.value = ''; avatarSaved.value = false
+  error.value = ''; avatarError.value = ''; avatarSaved.value = false; cropImage.value = undefined
   childDialog.value?.showModal()
   // 编辑时不自动弹出键盘（键盘会挡住页面，点“选择头像”时容易点空）
   if (child) (document.activeElement as HTMLElement | null)?.blur?.()
@@ -250,7 +251,7 @@ function openChildDialog(child?: Child) {
 /** 选头像：编辑已有档案时选好就立即保存（不必再点“保存修改”，直接关窗口也不会丢） */
 /** 版本号取打包文件名里的哈希，用来确认手机上是不是最新版 */
 const appVersion = (new URL(import.meta.url).pathname.match(/-([\w-]{6,})\.js$/)?.[1] ?? 'dev').slice(0, 8)
-const avatarError = ref(''), avatarSaved = ref(false), avatarBusy = ref(false)
+const avatarError = ref(''), avatarSaved = ref(false), avatarBusy = ref(false), cropImage = shallowRef<Decoded>()
 /**
  * 有些手机浏览器（国产浏览器的“添加到桌面”、App 内置浏览器）根本打不开相册，点了没反应。
  * 点按后 2.5 秒内页面没有切到相册（没变成后台/失焦）也没选到文件，就提示换浏览器。
@@ -264,7 +265,7 @@ function watchPicker() {
   document.addEventListener('visibilitychange', away, { once: true }); window.addEventListener('blur', away, { once: true })
   pickerTimer = setTimeout(() => {
     document.removeEventListener('visibilitychange', away); window.removeEventListener('blur', away)
-    if (!left && !avatarBusy.value && !avatarSaved.value) avatarError.value = inWeChat
+    if (!left && !avatarBusy.value && !avatarSaved.value && !cropImage.value) avatarError.value = inWeChat
       ? '如果相册没有打开：微信里不能选照片，点右上角「···」选「在浏览器打开」，再来换头像。'
       : `如果相册没有打开：这个浏览器不支持选照片，请用 Chrome 或手机自带浏览器打开本网址再换头像${syncOn.value ? '（换好会自动同步到这部手机）' : ''}。`
   }, 2500)
@@ -276,7 +277,11 @@ async function pickAvatar(event: Event) {
   if (!file) return
   avatarError.value = ''; avatarSaved.value = false
   avatarBusy.value = true
-  try { childForm.avatar = await makeAvatar(file) } catch (e) { avatarError.value = e instanceof Error ? e.message : '头像处理失败'; return } finally { avatarBusy.value = false }
+  try { cropImage.value = await loadPhoto(file) } catch (e) { avatarError.value = e instanceof Error ? e.message : '头像处理失败' } finally { avatarBusy.value = false }
+}
+/** 裁剪完成：显示并（编辑已有档案时）立即保存 */
+async function useCropped(avatar: string) {
+  cropImage.value = undefined; childForm.avatar = avatar
   await saveAvatarNow()
 }
 async function removeAvatar() { childForm.avatar = ''; avatarError.value = ''; await saveAvatarNow() }
@@ -611,7 +616,8 @@ onBeforeUnmount(() => {
       </main>
     </div>
     <dialog ref="childDialog" class="modal" @close="error = ''"><form @submit.prevent="submitChild"><div class="section-heading"><h2>{{ editing ? '编辑档案' : '认识一棵小树' }}</h2><button class="icon-button" type="button" aria-label="关闭档案窗口" @click="childDialog?.close()">×</button></div><p class="muted-text">使用昵称即可。信息和头像只保存在本机，并随加密备份一起导出。</p>
-      <div class="avatar-field"><img v-if="childForm.avatar" :src="childForm.avatar" alt="头像预览" class="avatar-preview"><span v-else class="avatar-preview placeholder">{{ childForm.name.slice(0, 1) || '＋' }}</span><div><span :class="['button', 'secondary-button', 'avatar-button', { disabled: avatarBusy }]">{{ avatarBusy ? '正在处理照片…' : childForm.avatar ? '换一张照片' : '选择头像' }}<input class="file-over" type="file" accept="image/*" aria-label="选择头像图片" :disabled="avatarBusy" @click="watchPicker" @change="pickAvatar"></span><button v-if="childForm.avatar" type="button" class="text-button" @click="removeAvatar">移除</button><small>自动裁成128×128小图（约10KB），原图不保存。</small><small v-if="avatarError" class="danger-text" role="alert">{{ avatarError }}</small><small v-else-if="avatarSaved" class="avatar-saved" role="status">✓ 头像已更新</small></div></div>
+      <AvatarCropper v-if="cropImage" :image="cropImage" @done="useCropped" @cancel="cropImage = undefined" />
+      <div v-else class="avatar-field"><img v-if="childForm.avatar" :src="childForm.avatar" alt="头像预览" class="avatar-preview"><span v-else class="avatar-preview placeholder">{{ childForm.name.slice(0, 1) || '＋' }}</span><div><span :class="['button', 'secondary-button', 'avatar-button', { disabled: avatarBusy }]">{{ avatarBusy ? '正在处理照片…' : childForm.avatar ? '换一张照片' : '选择头像' }}<input class="file-over" type="file" accept="image/*" aria-label="选择头像图片" :disabled="avatarBusy" @click="watchPicker" @change="pickAvatar"></span><button v-if="childForm.avatar" type="button" class="text-button" @click="removeAvatar">移除</button><small>自动裁成128×128小图（约10KB），原图不保存。</small><small v-if="avatarError" class="danger-text" role="alert">{{ avatarError }}</small><small v-else-if="avatarSaved" class="avatar-saved" role="status">✓ 头像已更新</small></div></div>
       <label>孩子昵称<input v-model="childForm.name" maxlength="24" required :autofocus="!editing" placeholder="例如：小禾"></label><div class="form-grid"><label>生理性别<select v-model="childForm.sex" required><option value="boy">男孩</option><option value="girl">女孩</option></select></label><label>出生日期<input v-model="childForm.birthDate" type="date" :max="today" required></label></div><div class="form-grid"><label>父亲身高 <span class="optional">cm，可选</span><input v-model.number="childForm.fatherHeight" type="number" inputmode="decimal" step="0.1" min="120" max="220" placeholder="例如 172"></label><label>母亲身高 <span class="optional">cm，可选</span><input v-model.number="childForm.motherHeight" type="number" inputmode="decimal" step="0.1" min="120" max="220" placeholder="例如 160"></label></div><label v-if="children.length > (editing ? 1 : 0)" class="checkbox-label"><input v-model="childForm.shareParents" type="checkbox">父母身高同时用于其他孩子</label><p class="form-hint">父母身高用于计算遗传靶身高。建档范围为出生至未满18周岁。</p><p v-if="error" class="danger-text" role="alert">{{ error }}</p><button class="button primary-button full-width" :disabled="busy" type="submit">{{ editing ? '保存修改 →' : '创建档案 →' }}</button></form></dialog>
     <dialog ref="editDialog" class="modal" aria-labelledby="edit-record-title" @close="error = ''"><form @submit.prevent="saveEdit"><div class="section-heading"><h2 id="edit-record-title">修改记录</h2><button class="icon-button" type="button" aria-label="关闭" @click="editDialog?.close()">×</button></div>
       <p v-if="editing2" class="muted-text">{{ children.find(c => c.id === editing2!.childId)?.name }} · {{ editing2.source === 'home' ? '家庭测量（三次读数，保存时重新取中位数）' : '体检记录' }}</p>
