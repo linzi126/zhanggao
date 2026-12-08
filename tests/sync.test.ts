@@ -102,6 +102,24 @@ describe('云同步：两部手机', () => {
     await expect(syncNow({ ...config, passphrase: 'another long phrase' }, pc)).rejects.toThrow('口令')
     expect((await exportData(pc)).children).toHaveLength(0)
   })
+  it('同步进行中换了头像：不会被同步结果覆盖，并会一起上传', async () => {
+    fakeGitHub()
+    const real = globalThis.fetch as unknown as (url: string, init?: RequestInit) => Promise<Response>
+    const a = storage(), b = storage(), pa = database(), pb = database()
+    useDevice(a); await addChild(kid, pa)
+    const avatar = 'data:image/png;base64,AAAA'
+    let edited = false
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT' && !edited) { edited = true; await updateChild({ ...kid, avatar }, pa) }
+      return real(url, init)
+    })
+    await syncNow(config, pa)
+    expect(edited).toBe(true)
+    expect((await exportData(pa)).children[0].avatar).toBe(avatar)
+    const s = await state(pa); expect(s.verified).toBe(s.revision)
+    useDevice(b); await syncNow(config, pb)
+    expect((await exportData(pb)).children[0].avatar).toBe(avatar)
+  })
   it('两部手机各自有新记录时合并成同一份', async () => {
     fakeGitHub()
     const a = storage(), b = storage(), pa = database(), pb = database()

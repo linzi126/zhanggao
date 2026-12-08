@@ -1,5 +1,5 @@
 import { decryptBackup, encryptBackup, sameData } from './backup'
-import { applySynced, db, exportData, verifyBackup, type Database } from './db'
+import { applySynced, db, exportData, type Database } from './db'
 import type { BackupData, Child, Measurement } from './types'
 
 /**
@@ -104,7 +104,7 @@ export function syncNow(config = loadConfig(), database: Database = db): Promise
 }
 async function run(config: SyncConfig, database: Database): Promise<SyncResult> {
   const remoteApi = api(config)
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     const got = await remoteApi.get()
     const remote = got ? await decryptBackup(got.file.backup, config.passphrase).catch(() => { throw new Error('家庭口令和云端数据不匹配：请在每部手机填写同一个口令') }) : null
     const deleted = [...new Set([...(got?.file.deleted ?? []), ...localDeleted()])]
@@ -113,9 +113,9 @@ async function run(config: SyncConfig, database: Database): Promise<SyncResult> 
     const remoteSame = remote && sameData({ ...merged, revision: remote.revision }, remote) && deleted.length === got!.file.deleted.length
     const final = remoteSame ? remote! : merged
     if (!remoteSame && !await remoteApi.put({ format: 'growup-sync', version: 1, deleted, backup: await encryptBackup(final, config.passphrase) }, got?.sha)) continue
-    // 写回本机：与本机不同则替换；相同则只把当前版本记为已备份
-    if (sameData({ ...final, revision: local.revision }, local)) await verifyBackup(local, database)
-    else await applySynced(final, database)
+    // 写回本机：与本机不同则替换；相同则只把当前版本记为已备份。
+    // 同步期间本机又改过（例如刚换了头像、刚录入），不覆盖，重新拉取合并一次。
+    if (!await applySynced(final, database, local.revision)) continue
     const at = new Date().toISOString(); localStorage.setItem(LAST_KEY, at)
     return { pulled: Math.max(0, final.measurements.length - local.measurements.length), pushed: !remoteSame, at }
   }

@@ -242,14 +242,25 @@ function openChildDialog(child?: Child) {
   if (demo.value) return
   const parents = child ?? children.value.find(c => c.fatherHeight || c.motherHeight)
   Object.assign(childForm, child ? { id: child.id, name: child.name, sex: child.sex, birthDate: child.birthDate, avatar: child.avatar ?? '' } : { id: '', name: '', sex: 'boy', birthDate: '', avatar: '' }, { fatherHeight: parents?.fatherHeight ?? '', motherHeight: parents?.motherHeight ?? '', shareParents: true })
-  error.value = ''
+  error.value = ''; avatarError.value = ''; avatarSaved.value = false
   childDialog.value?.showModal()
 }
+/** 选头像：编辑已有档案时选好就立即保存（不必再点“保存修改”，直接关窗口也不会丢） */
+const avatarError = ref(''), avatarSaved = ref(false)
 async function pickAvatar(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0]
-  if (!file) return
-  try { childForm.avatar = await makeAvatar(file); error.value = '' } catch (e) { error.value = e instanceof Error ? e.message : '头像处理失败' }
   input.value = ''
+  if (!file) return
+  avatarError.value = ''; avatarSaved.value = false
+  try { childForm.avatar = await makeAvatar(file) } catch (e) { avatarError.value = e instanceof Error ? e.message : '头像处理失败'; return }
+  await saveAvatarNow()
+}
+async function removeAvatar() { childForm.avatar = ''; avatarError.value = ''; await saveAvatarNow() }
+async function saveAvatarNow() {
+  const existing = children.value.find(c => c.id === childForm.id); if (!existing) return
+  const { avatar: _old, ...rest } = existing
+  try { await updateChild({ ...rest, ...(childForm.avatar ? { avatar: childForm.avatar } : {}) }); await refresh(); avatarSaved.value = true }
+  catch (e) { avatarError.value = `头像没有保存：${e instanceof Error ? e.message : '请重试'}` }
 }
 async function submitChild() {
   await run(async () => {
@@ -449,7 +460,7 @@ onBeforeUnmount(() => {
           <div class="page-heading home-heading"><div><p class="eyebrow">HAPPY GROWTH CLUB · 成长补给站</p><h1>每一小步，都值得记录<span>。</span></h1><p class="muted-text">{{ prettyDate }} · 今天也在好好长大</p></div><button class="button primary-button" @click="navigate('entry')">＋ 记录本月测量</button></div>
           <section class="family-grid">
             <div v-for="(child, i) in children" :key="child.id" :class="['child-card', { selected: selected?.id === child.id }]" role="button" tabindex="0" @click="selectedId = child.id" @keydown.enter="selectedId = child.id">
-              <img v-if="child.avatar" :src="child.avatar" alt="" class="child-avatar avatar-img"><span v-else :class="['child-avatar', { peach: i % 2 === 1 }]">{{ child.name.slice(0, 1) }}</span>
+              <img v-if="child.avatar" :src="child.avatar" alt="" class="child-avatar avatar-img" @click.stop="openChildDialog(child)"><span v-else :class="['child-avatar', { peach: i % 2 === 1 }]" @click.stop="openChildDialog(child)">{{ child.name.slice(0, 1) }}</span>
               <div><div class="child-title">{{ child.name }}<span>{{ child.sex === 'boy' ? '男孩' : '女孩' }}</span></div><p>{{ ageLabel(child) }} <span class="separator">·</span> {{ child.birthDate }}</p><span class="child-update">{{ latestFor(child) ? `最近测量 ${latestFor(child)!.date}` : '还没有测量记录' }}</span></div>
               <button class="text-button edit-child no-print" :aria-label="`编辑${child.name}的档案`" @click.stop="openChildDialog(child)">编辑</button>
             </div>
@@ -564,7 +575,7 @@ onBeforeUnmount(() => {
       </main>
     </div>
     <dialog ref="childDialog" class="modal" @close="error = ''"><form @submit.prevent="submitChild"><div class="section-heading"><h2>{{ editing ? '编辑档案' : '认识一棵小树' }}</h2><button class="icon-button" type="button" aria-label="关闭档案窗口" @click="childDialog?.close()">×</button></div><p class="muted-text">使用昵称即可。信息和头像只保存在本机，并随加密备份一起导出。</p>
-      <div class="avatar-field"><img v-if="childForm.avatar" :src="childForm.avatar" alt="头像预览" class="avatar-preview"><span v-else class="avatar-preview placeholder">{{ childForm.name.slice(0, 1) || '＋' }}</span><div><label class="button secondary-button avatar-button">选择头像<input class="sr-only" type="file" accept="image/*" aria-label="选择头像图片" @change="pickAvatar"></label><button v-if="childForm.avatar" type="button" class="text-button" @click="childForm.avatar = ''">移除</button><small>自动裁成128×128小图（约10KB），原图不保存。</small></div></div>
+      <div class="avatar-field"><img v-if="childForm.avatar" :src="childForm.avatar" alt="头像预览" class="avatar-preview"><span v-else class="avatar-preview placeholder">{{ childForm.name.slice(0, 1) || '＋' }}</span><div><label class="button secondary-button avatar-button">选择头像<input class="sr-only" type="file" accept="image/*" aria-label="选择头像图片" @change="pickAvatar"></label><button v-if="childForm.avatar" type="button" class="text-button" @click="removeAvatar">移除</button><small>自动裁成128×128小图（约10KB），原图不保存。</small><small v-if="avatarError" class="danger-text" role="alert">{{ avatarError }}</small><small v-else-if="avatarSaved" class="avatar-saved" role="status">✓ 头像已更新</small></div></div>
       <label>孩子昵称<input v-model="childForm.name" maxlength="24" required autofocus placeholder="例如：小禾"></label><div class="form-grid"><label>生理性别<select v-model="childForm.sex" required><option value="boy">男孩</option><option value="girl">女孩</option></select></label><label>出生日期<input v-model="childForm.birthDate" type="date" :max="today" required></label></div><div class="form-grid"><label>父亲身高 <span class="optional">cm，可选</span><input v-model.number="childForm.fatherHeight" type="number" inputmode="decimal" step="0.1" min="120" max="220" placeholder="例如 172"></label><label>母亲身高 <span class="optional">cm，可选</span><input v-model.number="childForm.motherHeight" type="number" inputmode="decimal" step="0.1" min="120" max="220" placeholder="例如 160"></label></div><label v-if="children.length > (editing ? 1 : 0)" class="checkbox-label"><input v-model="childForm.shareParents" type="checkbox">父母身高同时用于其他孩子</label><p class="form-hint">父母身高用于计算遗传靶身高。建档范围为出生至未满18周岁。</p><p v-if="error" class="danger-text" role="alert">{{ error }}</p><button class="button primary-button full-width" :disabled="busy" type="submit">{{ editing ? '保存修改 →' : '创建档案 →' }}</button></form></dialog>
     <dialog ref="editDialog" class="modal" aria-labelledby="edit-record-title" @close="error = ''"><form @submit.prevent="saveEdit"><div class="section-heading"><h2 id="edit-record-title">修改记录</h2><button class="icon-button" type="button" aria-label="关闭" @click="editDialog?.close()">×</button></div>
       <p v-if="editing2" class="muted-text">{{ children.find(c => c.id === editing2!.childId)?.name }} · {{ editing2.source === 'home' ? '家庭测量（三次读数，保存时重新取中位数）' : '体检记录' }}</p>
