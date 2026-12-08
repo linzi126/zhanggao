@@ -102,13 +102,23 @@ export async function restoreBackup(data: BackupData, database = db) {
 /**
  * 写入云同步合并后的完整数据（本机记录已包含在合并结果中）。
  * 云端已保存同一份加密数据，因此同时把它记为“已验证备份”。
+ * 传入 expectedRevision 时：若同步期间本机又有修改（版本号变了，例如刚换了头像），什么都不写并返回 false，
+ * 由同步重新合并，避免用同步开始时的旧数据覆盖刚做的修改。
  */
-export async function applySynced(data: BackupData, database = db) {
+export async function applySynced(data: BackupData, database = db, expectedRevision?: number): Promise<boolean> {
   const checked = validateBackup(data)
-  await database.transaction('rw', database.children, database.measurements, database.settings, async () => {
+  return database.transaction('rw', database.children, database.measurements, database.settings, async () => {
+    const current = await exportData(database)
+    if (expectedRevision !== undefined && current.revision !== expectedRevision) return false
+    const now = new Date().toISOString()
+    if (sameData({ ...checked, revision: current.revision }, current)) {
+      await database.settings.put({ key: 'verifiedRevision', value: current.revision }); await database.settings.put({ key: 'verifiedAt', value: now })
+      return true
+    }
     await database.children.clear(); await database.measurements.clear()
     await database.children.bulkAdd(checked.children); await database.measurements.bulkAdd(checked.measurements)
-    await database.settings.put({ key: 'revision', value: checked.revision }); await database.settings.put({ key: 'verifiedRevision', value: checked.revision }); await database.settings.put({ key: 'verifiedAt', value: new Date().toISOString() })
+    await database.settings.put({ key: 'revision', value: checked.revision }); await database.settings.put({ key: 'verifiedRevision', value: checked.revision }); await database.settings.put({ key: 'verifiedAt', value: now })
+    return true
   })
 }
 /**

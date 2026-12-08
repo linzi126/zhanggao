@@ -75,3 +75,4 @@ html[data-skin="bread-hero"]:not([data-theme="dark"]) main::before{content:"";di
 .legend-help{line-height:1.7}
 .join-link { width: 100%; font: 0.85rem/1.4 ui-monospace, monospace; word-break: break-all; resize: none; -webkit-user-select: all; user-select: all; }
 .checkbox-label.is-disabled{opacity:.6;cursor:not-allowed}.checkbox-label small{color:var(--muted);margin-left:2px}
+.avatar-field small.danger-text{color:var(--danger)}.avatar-field small.avatar-saved{color:var(--green);font-weight:600}.child-card .child-avatar{cursor:pointer}
