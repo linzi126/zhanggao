@@ -8,6 +8,8 @@ import { ageMonthsExact, ageText, allMetrics, unitFactor, displayNumber, display
 import { importCsv, toCsv } from './csv'
 import { loadPhoto, type Decoded } from './avatar'
 import AvatarCropper from './components/AvatarCropper.vue'
+import RecentTrend from './components/RecentTrend.vue'
+import { daysBetween, trendSummary, type Change } from './trend'
 import { reminderICS } from './reminder'
 import { copyText } from './clipboard'
 import { DEFAULT_PATH, lastSynced, loadConfig, makeJoinLink, parseJoinHash, rememberDeleted, saveConfig, syncNow, validateConfig } from './sync'
@@ -123,7 +125,7 @@ function selectAll(e: Event) { const el = e.target as HTMLTextAreaElement; el.se
 function disableSync() { if (!confirm('断开后这部手机不再自动同步（本机数据和云端数据都会保留）。确定吗？')) return; joinLink.value = ''; joinCopied.value = false; saveConfig(null); syncOn.value = false; syncAt.value = ''; syncError.value = '' }
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
 const trendChart = ref<{ saveImage: (filename: string) => void }>()
-const trendView = ref<'chart' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
+const trendView = ref<'chart' | 'recent' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
 const chartTabLabels: Record<Metric, string> = { weight: '体重', height: '身高', head: '头围', bmi: 'BMI' }
 /** 汇总表的列：头围只在有记录时出现 */
 const summaryMetrics = computed<Metric[]>(() => selectedRecords.value.some(r => r.head !== undefined) ? ['height', 'weight', 'head', 'bmi'] : metrics)
@@ -230,6 +232,35 @@ const pairDiff = computed(() => {
   if (familyCompare.value.length !== 2 || !a.last || !b.last || a.last.date !== b.last.date) return null
   return { height: a.last.height - b.last.height, weight: a.last.weight - b.last.weight, a: a.child.name, b: b.child.name, date: a.last.date }
 })
+// ---------- 近期变化：按日期看最近一段，比上次 / 7天 / 30天 / 每月速度 ----------
+const recentDays = ref(Number(stored('growup-recent-days', '30')) || 0)
+watch(recentDays, v => store('growup-recent-days', String(v)))
+const recentRanges = [{ days: 7, label: '7天' }, { days: 30, label: '30天' }, { days: 90, label: '90天' }, { days: 0, label: '全部' }] as const
+const recentMetric = ref<'height' | 'weight' | 'bmi'>('height')
+const recentAll = ref(false)
+const recentSeries = computed(() => selected.value ? [{ child: selected.value, records: selectedRecords.value }, ...(recentAll.value ? others.value.map(child => ({ child, records: recordsOf(child) })) : [])] : [])
+const recentSummary = computed(() => trendSummary(selectedRecords.value, recentMetric.value))
+const digitsOf = (m: Metric) => m === 'weight' || m === 'bmi' ? 2 : 1
+/** 变化量按显示单位输出，例如 “+0.3 cm” */
+function changeText(m: Metric, c?: Change) { if (!c) return '—'; const k = unitFactor(m, unitPrefs.value); return `${signed(c.delta * k, digitsOf(m))} ${m === 'bmi' ? '' : uo(m)}`.trim() }
+function perMonthText(m: Metric, v?: number) { if (v === undefined) return '—'; return `${signed(v * unitFactor(m, unitPrefs.value), digitsOf(m))} ${m === 'bmi' ? '' : uo(m)}/月`.trim() }
+const directionLabel = { up: '↗ 在长', flat: '→ 平稳', down: '↘ 下降', unknown: '记录还不够' } as const
+/** 首页大卡片：比上次的变化 */
+function heroDelta(m: 'height' | 'weight') { const t = trendSummary(selectedRecords.value, m); return t?.sinceLast ? `比上次 ${changeText(m, t.sinceLast)}` : '' }
+
+// ---------- 每次记录：按日期列出全部孩子的每一次测量 ----------
+const historyOpen = ref(''), historyLimit = ref(14)
+const measuredKids = computed(() => children.value.filter(c => recordsOf(c).length))
+const historyRows = computed(() => {
+  const dates = [...new Set(records.value.map(r => r.date))].sort((a, b) => b.localeCompare(a))
+  return dates.map(date => ({ date, cells: measuredKids.value.map(child => {
+    const rs = recordsOf(child), i = rs.findIndex(r => r.date === date)
+    return { child, record: i >= 0 ? rs[i] : undefined, prev: i > 0 ? rs[i - 1] : undefined }
+  }) }))
+})
+/** 变化量着色：增加绿色，减少橙色，不变灰色 */
+function signClass(v?: number) { return v === undefined || Math.abs(v) < 1e-9 ? 'delta-zero' : v > 0 ? 'delta-up' : 'delta-down' }
+function cellDelta(m: 'height' | 'weight', r?: Measurement, prev?: Measurement) { if (!r || !prev) return ''; return changeText(m, { delta: r[m] - prev[m], days: daysBetween(prev.date, r.date), from: prev }) }
 function signed(v: number, digits = 1) { return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v).toFixed(digits)}` }
 
 function navigate(value: Tab) { tab.value = value; error.value = ''; saved.value = false; location.hash = value }
@@ -528,7 +559,7 @@ onBeforeUnmount(() => {
               <h1 class="kid-hero-name">{{ selected.name }}<span class="kid-hero-sex">{{ selected.sex === 'boy' ? '男孩' : '女孩' }}</span></h1>
               <p class="kid-hero-age">{{ ageLabel(selected) }} · {{ selected.birthDate }} 出生</p>
               <div v-if="latest" class="kid-hero-stats">
-                <div v-for="m in (['height', 'weight'] as const)" :key="m" class="kid-hero-stat"><small>{{ metricLabels[m] }}</small><strong>{{ fn(m, latest[m]) }}<em>{{ uo(m) }}</em></strong><span>{{ heroRank(m) }}</span></div>
+                <div v-for="m in (['height', 'weight'] as const)" :key="m" class="kid-hero-stat"><small>{{ metricLabels[m] }}</small><strong>{{ fn(m, latest[m]) }}<em>{{ uo(m) }}</em></strong><span v-if="heroDelta(m)" :class="['kid-hero-delta', signClass(trendSummary(selectedRecords, m)?.sinceLast?.delta)]">{{ heroDelta(m) }}</span><span>{{ heroRank(m) }}</span></div>
                 <div class="kid-hero-stat"><small>最近测量</small><strong class="kid-hero-date">{{ latest.date.slice(5).replace('-', '月') }}日</strong><span>{{ latest.date.slice(0, 4) }}年</span></div>
               </div>
               <p v-else class="kid-hero-empty">还没有测量记录，量一次身高体重就能看到成长曲线。</p>
@@ -552,18 +583,71 @@ onBeforeUnmount(() => {
 
           <div class="section-heading"><h2>{{ selected?.name }}的成长一览</h2><span>{{ latest ? `最近一次 · ${latest.date}` : '等待第一次测量' }}</span></div>
           <section class="metric-grid"><button v-for="m in metrics" :key="m" :class="['metric-card', `metric-${m}`]" @click="metric = m; navigate('trend')"><div class="metric-heading"><span>{{ metricLabels[m] }}</span><span class="metric-symbol" aria-hidden="true">{{ m === 'height' ? '↟' : m === 'weight' ? '◒' : '◉' }}</span></div><div class="metric-value">{{ latest ? fn(m, latest[m]) : '—' }}<small>{{ uo(m) }}</small></div><div class="metric-bottom"><span :class="['score-pill', { caution: latest && scoreOf(latest, m).warning }]">{{ latest ? (scoreOf(latest, m).z === null ? '暂无评分' : scoreOf(latest, m).percentileLabel) : '尚无记录' }}</span><span>{{ latest ? (scoreOf(latest, m).z === null ? scoreOf(latest, m).reason : `Z ${scoreOf(latest, m).zLabel}`) : '开始记录，慢慢看见变化' }}</span></div></button></section>
+          <section v-if="selected && selectedRecords.length" class="panel recent-panel">
+            <div class="section-heading"><div><p class="eyebrow">RECENT CHANGE</p><h2>最近变化</h2></div><span>{{ recentSummary ? `最近一次 ${recentSummary.latest.date}` : '' }}</span></div>
+            <div class="recent-controls">
+              <div class="segmented" aria-label="指标"><button v-for="m in (['height', 'weight', 'bmi'] as const)" :key="m" :class="{ active: recentMetric === m }" @click="recentMetric = m">{{ m === 'height' ? '身高' : metricLabels[m] }}</button></div>
+              <div class="segmented" aria-label="时间范围"><button v-for="r in recentRanges" :key="r.days" :class="{ active: recentDays === r.days }" @click="recentDays = r.days">{{ r.label }}</button></div>
+            </div>
+            <div v-if="recentSummary" class="recent-stats">
+              <div class="recent-stat"><small>比上次<template v-if="recentSummary.sinceLast">（{{ recentSummary.sinceLast.days }}天前）</template></small><strong :class="signClass(recentSummary.sinceLast?.delta)">{{ changeText(recentMetric, recentSummary.sinceLast) }}</strong></div>
+              <div class="recent-stat"><small>近7天</small><strong :class="signClass(recentSummary.week?.delta)">{{ changeText(recentMetric, recentSummary.week) }}</strong></div>
+              <div class="recent-stat"><small>近30天</small><strong :class="signClass(recentSummary.month?.delta)">{{ changeText(recentMetric, recentSummary.month) }}</strong></div>
+              <div :class="['recent-stat', 'recent-trend-dir', recentSummary.direction]"><small>趋势 · 按近90天估算</small><strong>{{ directionLabel[recentSummary.direction] }}</strong><span>{{ perMonthText(recentMetric, recentSummary.perMonth) }}</span></div>
+            </div>
+            <RecentTrend :series="recentSeries" :metric="recentMetric" :days="recentDays" :dark="dark && !printing" :unit-prefs="unitPrefs" :today="today" @select="showRecord" />
+            <div class="recent-foot"><label v-if="others.length" class="checkbox-label"><input v-model="recentAll" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><p class="form-hint">横轴是日期，纵轴按数据自动放大；虚线是7天平均，能看出去掉每天小抖动后的走向。每天读数相差零点几厘米属于正常测量误差。</p></div>
+          </section>
           <div class="overview-grid"><section class="panel chart-panel"><div class="section-heading"><div><p class="eyebrow">THE GROWTH STORY</p><h2>长大，看得见</h2></div><button class="text-button" @click="navigate('trend')">查看详情 ↗</button></div><div class="chart-controls"><div class="segmented"><button v-for="m in metrics" :key="m" :class="{ active: metric === m }" @click="metric = m">{{ m === 'height' ? '身高' : metricLabels[m] }}</button></div><span class="chart-caption">从出生至今 · {{ standard.name }}</span></div><GrowthChart v-if="selected" :zoomable="false" :series="homeSeries" :metric="metric" :unit-prefs="unitPrefs" :dark="dark && !printing" :standard="standardId" :today="today" /><p v-if="!latest" class="chart-empty-note">参考线已就绪，录入后会叠加孩子的实测点。</p><p class="chart-footnote">参考线由标准的LMS参数生成；实线连接实测点，不代表期间的实际变化。</p></section><aside class="panel monthly-panel"><span class="pill">每月的小约定</span><h3>今天的记录，<br>是明天的回忆。</h3><p>固定设备、固定时段，<br>让每次测量更有可比性。</p><div class="checklist"><span><b>1</b> 脱鞋，轻衣，保持正确体位</span><span><b>2</b> 连续测量三次，系统取中位数</span><span><b>3</b> 保存后，导出并验证备份</span></div><button class="button secondary-button" @click="navigate('entry')">开始本月测量 →</button><small>一次异常先复测，持续偏离再咨询儿科。</small></aside></div>
+          <section v-if="historyRows.length" class="panel history-panel">
+            <div class="section-heading"><div><p class="eyebrow">EVERY RECORD</p><h2>每次记录</h2></div><span>共 {{ historyRows.length }} 天 · 点一行看详细数据</span></div>
+            <div class="table-scroll"><table class="history-table"><caption class="sr-only">按日期列出每个孩子的每次测量</caption>
+              <thead><tr><th>日期</th><th v-for="k in measuredKids" :key="k.id"><span class="history-kid"><img v-if="k.avatar" :src="k.avatar" alt="" class="history-avatar">{{ k.name }}</span><small>身高 · 体重</small></th></tr></thead>
+              <tbody><template v-for="row in historyRows.slice(0, historyLimit)" :key="row.date">
+                <tr :class="['history-row', { open: historyOpen === row.date }]" tabindex="0" @click="historyOpen = historyOpen === row.date ? '' : row.date" @keydown.enter="historyOpen = historyOpen === row.date ? '' : row.date">
+                  <td><strong>{{ row.date.slice(5).replace('-', '/') }}</strong><small>{{ row.date.slice(0, 4) }} · {{ ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(row.date + 'T00:00:00').getDay()] }}</small></td>
+                  <td v-for="c in row.cells" :key="c.child.id"><template v-if="c.record"><strong>{{ fn('height', c.record.height) }}</strong> <small class="inline-unit">{{ uo('height') }}</small> · <strong>{{ fn('weight', c.record.weight) }}</strong> <small class="inline-unit">{{ uo('weight') }}</small><small class="history-delta"><template v-if="c.prev"><span :class="signClass(c.record.height - c.prev.height)">{{ cellDelta('height', c.record, c.prev) }}</span> · <span :class="signClass(c.record.weight - c.prev.weight)">{{ cellDelta('weight', c.record, c.prev) }}</span></template><template v-else>第一次记录</template></small></template><span v-else class="muted-text">—</span></td>
+                </tr>
+                <tr v-if="historyOpen === row.date" class="history-detail-row"><td :colspan="1 + measuredKids.length"><div class="history-details">
+                  <div v-for="c in row.cells.filter(x => x.record)" :key="c.child.id" class="history-detail">
+                    <strong>{{ c.child.name }} · {{ ageText(c.child.birthDate, row.date) }}</strong>
+                    <p>{{ c.record!.source === 'clinic' ? '体检' : '在家测量' }} · {{ c.record!.time }} · {{ c.record!.device }} · {{ c.record!.posture === 'length' ? '卧位身长' : '站立身高' }}</p>
+                    <p>身高 {{ fv('height', c.record!.height) }}（{{ scoreOf(c.record!, 'height').percentileLabel }}）· 体重 {{ fv('weight', c.record!.weight) }}（{{ scoreOf(c.record!, 'weight').percentileLabel }}）· BMI {{ fn('bmi', c.record!.bmi) }}<template v-if="c.record!.head !== undefined"> · 头围 {{ fv('head', c.record!.head) }}</template></p>
+                    <p v-if="c.record!.source === 'home'">三次读数：{{ c.record!.trials.map(t => `${fv('height', t.height)} / ${fv('weight', t.weight)}`).join('；') }}</p>
+                    <p v-if="c.prev">比上次（{{ c.prev.date }}，{{ daysBetween(c.prev.date, row.date) }}天前）：身高 {{ cellDelta('height', c.record, c.prev) }}，体重 {{ cellDelta('weight', c.record, c.prev) }}</p>
+                    <p v-if="c.record!.notes">备注：{{ c.record!.notes }}</p>
+                    <button v-if="!demo" class="text-button no-print" :disabled="busy" @click.stop="openEdit(c.record!)">修改这条记录</button>
+                  </div>
+                </div></td></tr>
+              </template></tbody>
+            </table></div>
+            <button v-if="historyRows.length > historyLimit" class="button secondary-button history-more" @click="historyLimit += 30">再显示 {{ Math.min(30, historyRows.length - historyLimit) }} 天（还有 {{ historyRows.length - historyLimit }} 天）</button>
+          </section>
         </template>
 
         <template v-else-if="tab === 'trend' && selected">
           <div class="page-heading"><div><p class="eyebrow">EVERY CHILD, THEIR OWN CURVE</p><h1>{{ selected.name }}的生长曲线<span>。</span></h1><p class="muted-text">{{ ageLabel(selected) }} · {{ standardView === 'both' ? '中日双标准对比' : standard.name }}</p></div><div class="heading-actions no-print"><button class="button secondary-button" @click="saveChartImage">保存图片 ↓</button><button class="button secondary-button" title="生成包含全部曲线和记录表的报告；在打印对话框选择“另存为 PDF”" @click="printReport">PDF 报告 ↗</button></div></div>
           <div class="toolbar no-print">
             <label>孩子 <select v-model="selectedId"><option v-for="c in children" :key="c.id" :value="c.id">{{ c.name }}</option></select></label>
-            <div class="segmented" aria-label="显示方式"><button :class="{ active: trendView === 'chart' }" @click="trendView = 'chart'">图表</button><button :class="{ active: trendView === 'table' }" @click="trendView = 'table'">表格</button></div>
+            <div class="segmented" aria-label="显示方式"><button :class="{ active: trendView === 'recent' }" @click="trendView = 'recent'">近期变化</button><button :class="{ active: trendView === 'chart' }" @click="trendView = 'chart'">生长曲线</button><button :class="{ active: trendView === 'table' }" @click="trendView = 'table'">表格</button></div>
             <div class="segmented" aria-label="生长标准"><button :class="{ active: standardView === 'cn' }" @click="standardView = 'cn'">中国标准</button><button :class="{ active: standardView === 'jp' }" @click="standardView = 'jp'">日本标准</button><button :class="{ active: standardView === 'both' }" @click="standardView = 'both'">中日对比</button></div>
             <div class="segmented" aria-label="参考线类型"><button :class="{ active: lineMode === 'percentile' }" @click="lineMode = 'percentile'">百分位</button><button :class="{ active: lineMode === 'z' }" @click="lineMode = 'z'">Z值</button></div>
           </div>
-          <template v-if="trendView === 'chart'">
+          <section v-if="trendView === 'recent'" class="panel recent-panel">
+            <div class="recent-controls">
+              <div class="segmented" aria-label="指标"><button v-for="m in (['height', 'weight', 'bmi'] as const)" :key="m" :class="{ active: recentMetric === m }" @click="recentMetric = m">{{ m === 'height' ? '身高' : metricLabels[m] }}</button></div>
+              <div class="segmented" aria-label="时间范围"><button v-for="r in recentRanges" :key="r.days" :class="{ active: recentDays === r.days }" @click="recentDays = r.days">{{ r.label }}</button></div>
+            </div>
+            <div v-if="recentSummary" class="recent-stats">
+              <div class="recent-stat"><small>比上次<template v-if="recentSummary.sinceLast">（{{ recentSummary.sinceLast.days }}天前）</template></small><strong :class="signClass(recentSummary.sinceLast?.delta)">{{ changeText(recentMetric, recentSummary.sinceLast) }}</strong></div>
+              <div class="recent-stat"><small>近7天</small><strong :class="signClass(recentSummary.week?.delta)">{{ changeText(recentMetric, recentSummary.week) }}</strong></div>
+              <div class="recent-stat"><small>近30天</small><strong :class="signClass(recentSummary.month?.delta)">{{ changeText(recentMetric, recentSummary.month) }}</strong></div>
+              <div :class="['recent-stat', 'recent-trend-dir', recentSummary.direction]"><small>趋势 · 按近90天估算</small><strong>{{ directionLabel[recentSummary.direction] }}</strong><span>{{ perMonthText(recentMetric, recentSummary.perMonth) }}</span></div>
+            </div>
+            <RecentTrend :series="trendSeries" :metric="recentMetric" :days="recentDays" :dark="dark && !printing" :unit-prefs="unitPrefs" :today="today" :height="380" @select="showRecord" />
+            <div class="recent-foot"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><p class="form-hint">横轴是日期，纵轴按数据自动放大；虚线是7天平均。要看与同龄标准的比较，切到「生长曲线」。</p></div>
+          </section>
+          <template v-else-if="trendView === 'chart'">
             <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in allMetrics" :key="m" :class="{ active: !wfhTab && metric === m }" @click="metric = m; wfhTab = false">{{ chartTabLabels[m] }}</button><button :class="{ active: wfhTab }" @click="wfhTab = true">身高别体重</button></nav>
             <section class="panel">
               <div class="chart-options no-print"><label v-if="others.length" :class="['checkbox-label', { 'is-disabled': !othersMeasured.length }]"><input :checked="comparison && othersMeasured.length > 0" type="checkbox" :disabled="!othersMeasured.length" @change="comparison = ($event.target as HTMLInputElement).checked">同时显示{{ (othersMeasured.length ? othersMeasured : others).map(c => c.name).join('、') }}<small v-if="!othersMeasured.length">（还没有{{ wfhTab ? '' : metric === 'height' ? '身高' : metricLabels[metric] }}记录，录入后才能一起看）</small></label><label class="inline-select">生长预测 <select v-model="projectionMode" aria-label="生长预测"><option value="off">关</option><option value="12">未来12个月</option><option value="adult">至成年</option></select></label></div>
