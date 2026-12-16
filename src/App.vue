@@ -125,7 +125,7 @@ function selectAll(e: Event) { const el = e.target as HTMLTextAreaElement; el.se
 function disableSync() { if (!confirm('断开后这部手机不再自动同步（本机数据和云端数据都会保留）。确定吗？')) return; joinLink.value = ''; joinCopied.value = false; saveConfig(null); syncOn.value = false; syncAt.value = ''; syncError.value = '' }
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
 const trendChart = ref<{ saveImage: (filename: string) => void }>()
-const trendView = ref<'chart' | 'recent' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
+const trendView = ref<'chart' | 'recent' | 'table'>('recent'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
 const chartTabLabels: Record<Metric, string> = { weight: '体重', height: '身高', head: '头围', bmi: 'BMI' }
 /** 汇总表的列：头围只在有记录时出现 */
 const summaryMetrics = computed<Metric[]>(() => selectedRecords.value.some(r => r.head !== undefined) ? ['height', 'weight', 'head', 'bmi'] : metrics)
