@@ -125,7 +125,7 @@ function selectAll(e: Event) { const el = e.target as HTMLTextAreaElement; el.se
 function disableSync() { if (!confirm('断开后这部手机不再自动同步（本机数据和云端数据都会保留）。确定吗？')) return; joinLink.value = ''; joinCopied.value = false; saveConfig(null); syncOn.value = false; syncAt.value = ''; syncError.value = '' }
 const childDialog = ref<HTMLDialogElement>(), restoreDialog = ref<HTMLDialogElement>()
 const trendChart = ref<{ saveImage: (filename: string) => void }>()
-const trendView = ref<'chart' | 'recent' | 'table'>('recent'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
+const trendView = ref<'chart' | 'recent' | 'table'>('chart'), tableTab = ref<'summary' | Metric>('summary'), wfhTab = ref(false)
 const chartTabLabels: Record<Metric, string> = { weight: '体重', height: '身高', head: '头围', bmi: 'BMI' }
 /** 汇总表的列：头围只在有记录时出现 */
 const summaryMetrics = computed<Metric[]>(() => selectedRecords.value.some(r => r.head !== undefined) ? ['height', 'weight', 'head', 'bmi'] : metrics)
@@ -629,7 +629,7 @@ onBeforeUnmount(() => {
           <div class="page-heading"><div><p class="eyebrow">EVERY CHILD, THEIR OWN CURVE</p><h1>{{ selected.name }}的生长曲线<span>。</span></h1><p class="muted-text">{{ ageLabel(selected) }} · {{ standardView === 'both' ? '中日双标准对比' : standard.name }}</p></div><div class="heading-actions no-print"><button class="button secondary-button" @click="saveChartImage">保存图片 ↓</button><button class="button secondary-button" title="生成包含全部曲线和记录表的报告；在打印对话框选择“另存为 PDF”" @click="printReport">PDF 报告 ↗</button></div></div>
           <div class="toolbar no-print">
             <label>孩子 <select v-model="selectedId"><option v-for="c in children" :key="c.id" :value="c.id">{{ c.name }}</option></select></label>
-            <div class="segmented" aria-label="显示方式"><button :class="{ active: trendView === 'recent' }" @click="trendView = 'recent'">近期变化</button><button :class="{ active: trendView === 'chart' }" @click="trendView = 'chart'">生长曲线</button><button :class="{ active: trendView === 'table' }" @click="trendView = 'table'">表格</button></div>
+            <div class="segmented" aria-label="显示方式"><button :class="{ active: trendView === 'recent' }" @click="trendView = 'recent'">近期变化</button><button :class="{ active: trendView === 'chart' }" @click="trendView = 'chart'">图表</button><button :class="{ active: trendView === 'table' }" @click="trendView = 'table'">表格</button></div>
             <div class="segmented" aria-label="生长标准"><button :class="{ active: standardView === 'cn' }" @click="standardView = 'cn'">中国标准</button><button :class="{ active: standardView === 'jp' }" @click="standardView = 'jp'">日本标准</button><button :class="{ active: standardView === 'both' }" @click="standardView = 'both'">中日对比</button></div>
             <div class="segmented" aria-label="参考线类型"><button :class="{ active: lineMode === 'percentile' }" @click="lineMode = 'percentile'">百分位</button><button :class="{ active: lineMode === 'z' }" @click="lineMode = 'z'">Z值</button></div>
           </div>
@@ -645,7 +645,7 @@ onBeforeUnmount(() => {
               <div :class="['recent-stat', 'recent-trend-dir', recentSummary.direction]"><small>趋势 · 按近90天估算</small><strong>{{ directionLabel[recentSummary.direction] }}</strong><span>{{ perMonthText(recentMetric, recentSummary.perMonth) }}</span></div>
             </div>
             <RecentTrend :series="trendSeries" :metric="recentMetric" :days="recentDays" :dark="dark && !printing" :unit-prefs="unitPrefs" :today="today" :height="380" @select="showRecord" />
-            <div class="recent-foot"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><p class="form-hint">横轴是日期，纵轴按数据自动放大；虚线是7天平均。要看与同龄标准的比较，切到「生长曲线」。</p></div>
+            <div class="recent-foot"><label v-if="others.length" class="checkbox-label"><input v-model="comparison" type="checkbox">同时显示{{ others.map(c => c.name).join('、') }}</label><p class="form-hint">横轴是日期，纵轴按数据自动放大；虚线是7天平均。要看与同龄标准的比较，切到「图表」。</p></div>
           </section>
           <template v-else-if="trendView === 'chart'">
             <nav class="ref-tabs no-print" aria-label="图表类型"><button v-for="m in allMetrics" :key="m" :class="{ active: !wfhTab && metric === m }" @click="metric = m; wfhTab = false">{{ chartTabLabels[m] }}</button><button :class="{ active: wfhTab }" @click="wfhTab = true">身高别体重</button></nav>
